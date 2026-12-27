@@ -1,0 +1,117 @@
+// Package postgres holds the schema, the migration runner and the repositories.
+package postgres
+
+import (
+	"context"
+	"embed"
+	"fmt"
+	"io/fs"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+//go:embed migrations/*.sql
+var migrationFiles embed.FS
+
+// migrationLockKey is an arbitrary number shared by every process of this app.
+const migrationLockKey int64 = 7_411_001
+
+// noTxMarker on the first line runs a file outside a transaction, which
+// CREATE INDEX CONCURRENTLY requires. Such a file must hold ONE statement:
+// Postgres wraps a multi-statement query in an implicit transaction.
+const noTxMarker = "-- no-transaction"
+
+// Migrate applies pending migrations. It is safe to call from several
+// processes at once: one applies, the others wait and then find nothing to do.
+func Migrate(ctx context.Context, databaseURL string) error {
+	// A dedicated connection, because the advisory lock belongs to the session.
+	// Closing it releases the lock, also if this process dies.
+	conn, err := pgx.Connect(ctx, databaseURL)
+	if err != nil {
+		return fmt.Errorf("connect: %w", err)
+	}
+	defer conn.Close(context.Background())
+
+	if err := lock(ctx, conn); err != nil {
+		return err
+	}
+
+	// Give up rather than queue behind a long transaction and block everyone
+	// queued behind us.
+	if _, err := conn.Exec(ctx, `SET lock_timeout = '2s'`); err != nil {
+		return fmt.Errorf("set lock_timeout: %w", err)
+	}
+	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
+		version    TEXT PRIMARY KEY,
+		applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+	)`); err != nil {
+		return fmt.Errorf("create schema_migrations: %w", err)
+	}
+
+	names, err := fs.Glob(migrationFiles, "migrations/*.sql")
+	if err != nil {
+		return err
+	}
+	sort.Strings(names)
+
+	for _, name := range names {
+		if err := apply(ctx, conn, name); err != nil {
+			return fmt.Errorf("migration %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// lock polls instead of blocking in pg_advisory_lock. A blocked call is a
+// running statement holding a snapshot, and CREATE INDEX CONCURRENTLY in the
+// lock holder would wait for that snapshot: a deadlock.
+func lock(ctx context.Context, conn *pgx.Conn) error {
+	for {
+		var got bool
+		if err := conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, migrationLockKey).Scan(&got); err != nil {
+			return fmt.Errorf("advisory lock: %w", err)
+		}
+		if got {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("waiting for migration lock: %w", ctx.Err())
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+}
+
+func apply(ctx context.Context, conn *pgx.Conn, name string) error {
+	var done bool
+	err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&done)
+	if err != nil || done {
+		return err
+	}
+
+	body, err := migrationFiles.ReadFile(name)
+	if err != nil {
+		return err
+	}
+	const record = `INSERT INTO schema_migrations (version) VALUES ($1)`
+
+	if strings.HasPrefix(string(body), noTxMarker) {
+		if _, err := conn.Exec(ctx, string(body)); err != nil {
+			return err
+		}
+		_, err = conn.Exec(ctx, record, name)
+		return err
+	}
+
+	// Schema change and bookkeeping commit together or not at all.
+	return pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, string(body)); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, record, name)
+		return err
+	})
+}

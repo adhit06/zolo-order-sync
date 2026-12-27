@@ -1,0 +1,49 @@
+# Local development only: the database password is not a real secret.
+x-app: &app
+  build: .
+  image: order-sync:dev
+  environment:
+    DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
+  depends_on:
+    postgres:
+      condition: service_healthy
+    mock-erp:
+      condition: service_healthy
+  restart: on-failure
+
+services:
+  postgres:
+    image: postgres:17-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    environment:
+      POSTGRES_USER: app
+      POSTGRES_PASSWORD: app
+      POSTGRES_DB: ordersync
+    ports:
+      - "127.0.0.1:5433:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U app -d ordersync"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  mock-erp:
+    build: ./mock-erp
+    environment:
+      MOCK_DEDUP: "on"
+    ports:
+      - "127.0.0.1:8081:8080"
+
+  api:
+    <<: *app
+    ports:
+      - "127.0.0.1:8080:8080"
+    # Must exceed the 20s HTTP shutdown timeout.
+    stop_grace_period: 30s
+
+  worker:
+    <<: *app
+    entrypoint: ["/usr/local/bin/worker"]
+    # Must exceed the worker's drain grace period. The default 10s would not.
+    stop_grace_period: 30s
+    deploy:
+      replicas: 2
