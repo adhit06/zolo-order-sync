@@ -59,14 +59,22 @@ func TestMetricsReportWhatHappened(t *testing.T) {
 		`order_sync_jobs_dead_lettered_total{tenant="tenant_alpha"} 1`,
 		`order_sync_duration_seconds_count{tenant="tenant_alpha"} 1`,
 		`order_sync_queue_jobs{status="dead"} 1`,
-		`order_sync_jobs_dispatched_total`,
-		`order_sync_job_retries_total`,
 	}
 	got := w.metrics(s)
 	for _, line := range want {
 		if !strings.Contains(got, line) {
 			t.Errorf("metrics lack %s", line)
 		}
+	}
+	// The series exist from the start at zero, so look for a count above it.
+	for _, name := range []string{"order_sync_jobs_dispatched_total", "order_sync_job_retries_total"} {
+		if !regexp.MustCompile(`(?m)^` + name + `\{tenant="tenant_alpha"\} [1-9]`).MatchString(got) {
+			t.Errorf("metrics never counted %s", name)
+		}
+	}
+	// Enqueueing is counted by the API.
+	if want := `order_sync_jobs_enqueued_total{tenant="tenant_alpha"} 3`; !strings.Contains(s.apiMetrics(), want) {
+		t.Errorf("API metrics lack %s", want)
 	}
 	age := regexp.MustCompile(`(?m)^order_sync_oldest_pending_job_age_seconds (\S+)$`).FindStringSubmatch(got)
 	if age == nil || age[1] == "0" {

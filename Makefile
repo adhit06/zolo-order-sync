@@ -16,3 +16,9 @@ test:
 	$(COMPOSE) up -d --build --wait postgres mock-erp
 	REQUIRE_INTEGRATION=1 TEST_DATABASE_URL="$(TEST_DATABASE_URL)" TEST_ERP_URL="$(TEST_ERP_URL)" \
 		go test -race -count=1 ./...
+
+# Static checks and tests for the infrastructure. No AWS account needed.
+.PHONY: tofu-check
+tofu-check:
+	./infra/check-guardrails.sh
+	cd infra && tofu fmt -check -recursive && tofu init -backend=false -input=false && tofu validate && tofu test

@@ -17,10 +17,15 @@ type recorder struct {
 	calls         []string
 	delay         time.Duration
 	rejectAnswers bool
+	failures      int // writes that fail before one works
 }
 
 func (r *recorder) Succeed(_ context.Context, _ domain.Claim, answer []byte) error {
 	r.calls = append(r.calls, "succeed "+string(answer))
+	if r.failures > 0 {
+		r.failures--
+		return errors.New("broken connection")
+	}
 	if r.rejectAnswers && answer != nil {
 		return errors.New("unsupported Unicode escape sequence")
 	}
@@ -51,15 +56,17 @@ func TestDispatchOutcomes(t *testing.T) {
 	for name, tc := range map[string]struct {
 		erp    answer
 		reject bool
+		fails  int
 		want   string
 	}{
 		"success":           {erp: answer{body: "{}"}, want: "succeed {}"},
-		"unstorable answer": {erp: answer{body: "{}"}, reject: true, want: "succeed {}|succeed "},
+		"unstorable answer": {erp: answer{body: "{}"}, reject: true, want: "succeed {}|succeed {}|succeed "},
+		"one failed write":  {erp: answer{body: "{}"}, fails: 1, want: "succeed {}|succeed {}"},
 		"permanent":         {erp: answer{err: &domain.DispatchError{Permanent: true, Detail: cause}}, want: "fail"},
 		"transient":         {erp: answer{err: &domain.DispatchError{Detail: cause}}, want: "retry"},
 		"unknown error":     {erp: answer{err: cause}, want: "retry"},
 	} {
-		queue := &recorder{rejectAnswers: tc.reject}
+		queue := &recorder{rejectAnswers: tc.reject, failures: tc.fails}
 		d := usecase.Dispatcher{Queue: queue, ERP: tc.erp, BaseDelay: time.Second, MaxDelay: 4 * time.Second}
 		d.Dispatch(context.Background(), domain.Claim{Attempts: 10})
 

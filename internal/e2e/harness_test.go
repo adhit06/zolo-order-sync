@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/platform/telemetry"
@@ -73,15 +74,16 @@ func newSystem(t *testing.T) *system {
 	if err := setupTracing(); err != nil {
 		t.Fatal(err)
 	}
-	erp := testsupport.Env(t, "TEST_ERP_URL")
+	erpURL := testsupport.Env(t, "TEST_ERP_URL")
 	pool, dbURL := testsupport.NewDB(t)
+	metrics := telemetry.NewMetrics(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
 	router := httpapi.NewRouter(usecase.Sync{
-		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool},
-	}, pool, nil)
+		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool}, Metrics: metrics,
+	}, pool, metrics.Handler())
 	api := httptest.NewServer(router)
 	t.Cleanup(api.Close)
 
-	s := &system{t: t, pool: pool, dbURL: dbURL, erp: erp, api: api.URL}
+	s := &system{t: t, pool: pool, dbURL: dbURL, erp: erpURL, api: api.URL}
 	s.control("reset", "")
 	t.Cleanup(func() { s.control("reset", "") })
 	return s
@@ -261,6 +263,20 @@ func (w *worker) metrics(s *system) string {
 		s.t.Fatal("worker did not log its address")
 	}
 	res, err := http.Get("http://" + addr[1] + "/metrics")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return string(body)
+}
+
+func (s *system) apiMetrics() string {
+	s.t.Helper()
+	res, err := http.Get(s.api + "/metrics")
 	if err != nil {
 		s.t.Fatal(err)
 	}

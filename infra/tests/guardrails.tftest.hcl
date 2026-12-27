@@ -1,0 +1,130 @@
+# Things that would be expensive to see regress. No AWS account needed: the
+# provider is mocked, and "apply" only fills in the values it would return.
+
+mock_provider "aws" {
+  mock_resource "aws_iam_role" {
+    defaults = { arn = "arn:aws:iam::123456789012:role/mock" }
+  }
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = { arn = "arn:aws:logs:ap-southeast-1:123456789012:log-group:mock" }
+  }
+  mock_resource "aws_ecs_cluster" {
+    defaults = { arn = "arn:aws:ecs:ap-southeast-1:123456789012:cluster/mock" }
+  }
+  mock_resource "aws_ecs_task_definition" {
+    defaults = { arn = "arn:aws:ecs:ap-southeast-1:123456789012:task-definition/mock:1" }
+  }
+  mock_resource "aws_lb" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:loadbalancer/app/mock/1" }
+  }
+  mock_resource "aws_lb_listener" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:listener/app/mock/1/2" }
+  }
+  mock_resource "aws_lb_target_group" {
+    defaults = { arn = "arn:aws:elasticloadbalancing:ap-southeast-1:123456789012:targetgroup/mock/1" }
+  }
+}
+
+override_resource {
+  target = aws_db_instance.this
+  values = {
+    address            = "db.internal"
+    master_user_secret = [{ secret_arn = "arn:aws:secretsmanager:ap-southeast-1:123456789012:secret:db", kms_key_id = "k", secret_status = "active" }]
+  }
+}
+
+override_resource {
+  target = aws_ssm_parameter.erp_base_url
+  values = { arn = "arn:aws:ssm:ap-southeast-1:123456789012:parameter/erp-base-url" }
+}
+
+variables {
+  vpc_id             = "vpc-1"
+  private_subnet_ids = ["subnet-a", "subnet-b"]
+  image              = "repo/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  ecr_repository_arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/order-sync"
+  certificate_arn    = "arn:aws:acm:ap-southeast-1:123456789012:certificate/1"
+  alb_allowed_cidrs  = ["10.0.0.0/8"]
+  erp_base_url       = "https://erp.example.com"
+}
+
+run "worker_is_unreachable" {
+  command = apply
+
+  assert {
+    condition     = length(aws_security_group.worker.ingress) == 0
+    error_message = "the worker security group must have no ingress"
+  }
+  assert {
+    condition     = alltrue([for rule in values(local.ingress) : rule.to != "worker"])
+    error_message = "no ingress rule may lead to the worker"
+  }
+  assert {
+    condition     = length(module.worker.load_balancers) == 0
+    error_message = "the worker must not sit behind a load balancer"
+  }
+}
+
+run "drain_fits_inside_stop_timeout" {
+  command = apply
+
+  # 5s to record results and 3s to flush traces, as the worker itself requires.
+  assert {
+    condition = module.worker.container.stopTimeout > 8 + tonumber(trimsuffix(
+    one([for e in module.worker.container.environment : e.value if e.name == "DRAIN_GRACE"]), "s"))
+    error_message = "ECS would kill the worker before it has drained"
+  }
+  assert {
+    condition     = one([for e in module.worker.container.environment : e.value if e.name == "STOP_TIMEOUT"]) == "${module.worker.container.stopTimeout}s"
+    error_message = "the worker must be told the stop timeout ECS really uses"
+  }
+}
+
+run "a_drain_longer_than_the_stop_timeout_is_refused" {
+  command = plan
+
+  variables {
+    drain_grace_seconds  = 22
+    stop_timeout_seconds = 30
+  }
+
+  expect_failures = [aws_ecs_cluster.this]
+}
+
+run "secrets_are_not_shared" {
+  command = apply
+
+  # The worker reads exactly one parameter, and the API none.
+  assert {
+    condition     = [for s in jsondecode(module.worker.execution_policy).Statement : s.Resource if contains(s.Action, "ssm:GetParameters")] == [[aws_ssm_parameter.erp_base_url.arn]]
+    error_message = "the worker needs exactly the ERP address"
+  }
+  assert {
+    condition = !anytrue([for a in flatten([for s in jsondecode(module.api.execution_policy).Statement : s.Action]) :
+    startswith(a, "ssm:") || startswith(a, "secretsmanager:") || startswith(a, "kms:")])
+    error_message = "ECS must fetch no secret for the API"
+  }
+
+  # While running, each reads the database secret and nothing else.
+  assert {
+    condition = alltrue([for policy in [module.api.task_policy, module.worker.task_policy] :
+      length(jsondecode(policy).Statement) == 1
+      && jsondecode(policy).Statement[0].Action == ["secretsmanager:GetSecretValue"]
+    && jsondecode(policy).Statement[0].Resource == [local.db_secret_arn]])
+    error_message = "a task role may only read the database secret"
+  }
+
+  # ECR only offers the login token on "*".
+  assert {
+    condition = alltrue([for s in concat(
+      jsondecode(module.api.execution_policy).Statement, jsondecode(module.worker.execution_policy).Statement
+    ) : !contains(s.Resource, "*") || s.Action == ["ecr:GetAuthorizationToken"]])
+    error_message = "access must be granted by ARN"
+  }
+
+  assert {
+    condition = alltrue([for c in [module.api.container, module.worker.container] :
+    one([for e in c.environment : e.value if e.name == "DB_SECRET_ARN"]) == local.db_secret_arn])
+    error_message = "without DB_SECRET_ARN a rotated password needs a redeploy"
+  }
+}

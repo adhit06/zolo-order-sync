@@ -56,3 +56,17 @@ Notes are added per slice while working, not reconstructed at the end.
   Jaeger v2 serves its query API under /api/v3.
 - A review before infrastructure work found: failure counters were absent from /metrics until the
   first failure, nothing tested the reaper's span and counter, and the reap query had no deadline.
+
+## Slice 6: infrastructure and secret rotation
+- Claude Code wrote the OpenTofu configuration, its tests and the Secrets Manager password source.
+- The review before this slice found the design could not rotate the database password without a
+  redeploy, which the exercise asks to explain; the application now reads it at login.
+- Checked: tofu fmt, validate and test with a mocked provider; each guardrail turned red when the
+  rule it protects was broken. Nothing was applied to AWS.
+- A full review of slices 1-6 by two separate agents found bugs in code and tests the model had
+  reported as done: a redirect from a mistyped ERP URL failed every order for good; a hanging
+  Secrets Manager call would have blocked all new database connections; several tests could not
+  fail (per-line SST, missing counters, a worker ingress rule added as its own resource, a second
+  IAM statement). Fixed, and each check was then broken on purpose to see it turn red.
+- Known and not fixed: nothing on AWS scrapes /metrics or receives traces.
+

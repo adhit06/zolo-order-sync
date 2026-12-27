@@ -50,6 +50,10 @@ func (d Dispatcher) Dispatch(ctx context.Context, c domain.Claim) {
 		status = domain.StatusSucceeded
 		err = d.Queue.Succeed(writeCtx, c, response)
 		if err != nil && !errors.Is(err, domain.ErrLeaseLost) {
+			// Often a stale connection: try once more before giving anything up.
+			err = d.Queue.Succeed(writeCtx, c, response)
+		}
+		if err != nil && !errors.Is(err, domain.ErrLeaseLost) {
 			// Perhaps the database cannot store the answer. Recording that the
 			// ERP has the order matters more than keeping what it said.
 			log.WarnContext(ctx, "could not store the ERP answer", "error", err)

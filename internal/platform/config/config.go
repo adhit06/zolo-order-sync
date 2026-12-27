@@ -11,6 +11,8 @@ import (
 
 type Config struct {
 	DatabaseURL string
+	// DBSecretARN, when set, is where the database password is read from.
+	DBSecretARN string
 	HTTPAddr    string
 	SeedOrders  bool // demo data, for local runs only
 }
@@ -18,6 +20,7 @@ type Config struct {
 func Load() (Config, error) {
 	c := Config{
 		DatabaseURL: os.Getenv("DATABASE_URL"),
+		DBSecretARN: os.Getenv("DB_SECRET_ARN"),
 		HTTPAddr:    os.Getenv("HTTP_ADDR"),
 		SeedOrders:  os.Getenv("SEED_ORDERS") == "true",
 	}

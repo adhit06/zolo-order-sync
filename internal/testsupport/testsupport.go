@@ -56,10 +56,10 @@ func NewDB(t *testing.T) (*pgxpool.Pool, string) {
 	})
 
 	u.Path = "/" + name
-	if err := postgres.Migrate(ctx, u.String()); err != nil {
+	if err := postgres.Migrate(ctx, u.String(), nil); err != nil {
 		t.Fatal(err)
 	}
-	pool, err := postgres.NewPool(ctx, u.String())
+	pool, err := postgres.NewPool(ctx, u.String(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

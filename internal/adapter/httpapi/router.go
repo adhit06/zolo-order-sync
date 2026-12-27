@@ -36,7 +36,9 @@ func NewOpsRouter(db Pinger, metrics http.Handler) *echo.Echo {
 	// Guard against clients that send slowly or hold idle connections.
 	e.Server.ReadHeaderTimeout = 5 * time.Second
 	e.Server.ReadTimeout = 10 * time.Second
-	e.Server.IdleTimeout = 60 * time.Second
+	// Longer than the load balancer's 60s, so that it never reuses a connection
+	// we are closing.
+	e.Server.IdleTimeout = 75 * time.Second
 	e.Use(middleware.Recover())
 	// Without a deadline, an exhausted pool would leave handlers waiting forever.
 	e.Use(middleware.ContextTimeout(5 * time.Second))

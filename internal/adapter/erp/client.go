@@ -23,11 +23,14 @@ type Client struct {
 	http    *http.Client
 }
 
-func NewClient(baseURL string, timeout time.Duration) Client {
+// maxInFlight is the caller's concurrency: that many connections are kept open.
+func NewClient(baseURL string, timeout time.Duration, maxInFlight int) Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.MaxIdleConnsPerHost = maxInFlight // the default is 2
 	return Client{baseURL: baseURL, http: &http.Client{
 		Timeout: timeout,
 		// A span per ERP call, and the traceparent header towards the ERP.
-		Transport: otelhttp.NewTransport(http.DefaultTransport),
+		Transport: otelhttp.NewTransport(transport),
 		// A redirected POST can turn into a GET, which would look like success.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}
@@ -90,11 +93,13 @@ func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
 			return nil, nil
 		}
 		return answer, nil
-	// Wrong credentials or address: our configuration, not the order. Once it
-	// is fixed the same order succeeds.
-	case code == http.StatusUnauthorized, code == http.StatusForbidden, code == http.StatusNotFound:
+	// Wrong credentials or address (including a redirect): our configuration,
+	// not the order. Once it is fixed the same order succeeds.
+	case code < http.StatusBadRequest, code == http.StatusUnauthorized, code == http.StatusForbidden,
+		code == http.StatusNotFound, code == http.StatusMethodNotAllowed:
 		return nil, transient("the ERP is not accepting requests", detail)
-	case code == http.StatusRequestTimeout, code == http.StatusTooManyRequests, code >= 500:
+	case code == http.StatusRequestTimeout, code == http.StatusTooEarly,
+		code == http.StatusTooManyRequests, code >= 500:
 		return nil, transient("the ERP is having problems", detail)
 	default:
 		return nil, permanent("the ERP rejected the order", detail)

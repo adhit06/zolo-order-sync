@@ -20,6 +20,7 @@ import (
 	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
 	"order-sync/internal/adapter/postgres"
+	"order-sync/internal/adapter/secrets"
 	"order-sync/internal/platform/config"
 	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/usecase"
@@ -69,14 +70,18 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if err := postgres.Migrate(ctx, cfg.DatabaseURL); err != nil {
+	password, err := secrets.Source(ctx, cfg.DBSecretARN)
+	if err != nil {
+		return err
+	}
+	if err := postgres.Migrate(ctx, cfg.DatabaseURL, password); err != nil {
 		return err
 	}
 	wcfg, err := config.LoadWorker()
 	if err != nil {
 		return err
 	}
-	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL)
+	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL, password)
 	if err != nil {
 		return err
 	}
@@ -118,7 +123,7 @@ func run() error {
 	worker := usecase.Worker{
 		Dispatcher: usecase.Dispatcher{
 			Queue:     queue,
-			ERP:       erp.NewClient(wcfg.ERPBaseURL, wcfg.ERPTimeout),
+			ERP:       erp.NewClient(wcfg.ERPBaseURL, wcfg.ERPTimeout, wcfg.Concurrency),
 			BaseDelay: time.Second,
 			MaxDelay:  2 * time.Minute,
 			Metrics:   metrics,

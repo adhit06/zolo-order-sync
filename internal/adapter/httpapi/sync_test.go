@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -62,5 +63,26 @@ func TestInvalidOrderIsUnprocessable(t *testing.T) {
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/orders/x/sync", nil))
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "no items") {
 		t.Errorf("got %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The repositories are nil: reaching them would panic into a 500.
+func TestUnusableOrderIDIsNotFound(t *testing.T) {
+	router := httpapi.NewRouter(usecase.Sync{}, brokenDB{}, nil)
+	for _, method := range []string{http.MethodPost, http.MethodGet} {
+		for _, id := range []string{"a%00b", "%ff"} {
+			req := httptest.NewRequest(method, "/orders/x/sync", nil)
+			// Echo routes on RawPath and leaves it encoded, so set the decoded form.
+			decoded, err := url.PathUnescape(id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.URL.Path, req.URL.RawPath = "/orders/"+decoded+"/sync", ""
+			rec := httptest.NewRecorder()
+			router.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNotFound {
+				t.Errorf("%s %s: %d %s", method, id, rec.Code, rec.Body)
+			}
+		}
 	}
 }

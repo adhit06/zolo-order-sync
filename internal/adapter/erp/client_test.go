@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -31,7 +32,7 @@ func TestMapping(t *testing.T) {
 		io.WriteString(w, `{"erp_reference":"ERP-1"}`)
 	}))
 	defer srv.Close()
-	client := NewClient(srv.URL, time.Second)
+	client := NewClient(srv.URL, time.Second, 1)
 
 	for _, tc := range []struct{ tenant, customer, path, body string }{
 		{"tenant_alpha", `{"external_ref":"CUST-882","phone":"+60 1"}`, "/api/v1/sap-adapter/orders",
@@ -55,7 +56,7 @@ func TestBadOrdersNeverReachTheERP(t *testing.T) {
 		t.Error("the ERP was called")
 	}))
 	defer srv.Close()
-	client := NewClient(srv.URL, time.Second)
+	client := NewClient(srv.URL, time.Second, 1)
 
 	for name, c := range map[string]domain.Claim{
 		"beta without number":    claim("tenant_beta", `{"external_ref":"CUST-ABC"}`),
@@ -79,7 +80,8 @@ func TestWhichFailuresAreRetried(t *testing.T) {
 	}{
 		{0, "", false}, {500, "", false}, {503, "", false}, {429, "", false}, {408, "", false},
 		{401, "", false}, {403, "", false}, {404, "", false},
-		{400, "", true}, {422, "", true}, {302, "", true},
+		{302, "", false}, {405, "", false}, {425, "", false},
+		{400, "", true}, {409, "", true}, {422, "", true},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if tc.status == 0 {
@@ -89,7 +91,7 @@ func TestWhichFailuresAreRetried(t *testing.T) {
 			w.WriteHeader(tc.status)
 			io.WriteString(w, tc.body)
 		}))
-		_, err := NewClient(srv.URL, time.Second).Send(context.Background(), claim("tenant_alpha", `{"external_ref":"C-1"}`))
+		_, err := NewClient(srv.URL, time.Second, 1).Send(context.Background(), claim("tenant_alpha", `{"external_ref":"C-1"}`))
 		srv.Close()
 		var failure *domain.DispatchError
 		if !errors.As(err, &failure) || failure.Permanent != tc.permanent {
@@ -103,7 +105,7 @@ func TestAnySuccessStatusMeansBooked(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 			io.WriteString(w, body)
 		}))
-		answer, err := NewClient(srv.URL, time.Second).Send(context.Background(), claim("tenant_alpha", `{"external_ref":"C-1"}`))
+		answer, err := NewClient(srv.URL, time.Second, 1).Send(context.Background(), claim("tenant_alpha", `{"external_ref":"C-1"}`))
 		srv.Close()
 		if err != nil || answer != nil {
 			t.Errorf("body %q: got %q, %v", body, answer, err)
@@ -119,5 +121,26 @@ func TestDiscountIsRoundedPerLine(t *testing.T) {
 	})
 	if err != nil || body.(alphaOrder).Total != 45 {
 		t.Fatalf("got %+v, %v; want total 45", body, err)
+	}
+}
+
+// SST is computed once on the header total. Per line, two lines of 0.19 would
+// pay 2 + 2 cents; on the total of 38 cents it is 3.
+func TestSSTIsNotRoundedPerLine(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		body = string(b)
+	}))
+	defer srv.Close()
+
+	c := claim("tenant_beta", `{"external_ref":"CUST-1"}`)
+	c.Payload = []byte(`{"order_id":"ord_1","tenant_id":"tenant_beta","currency":"MYR","customer":{"external_ref":"CUST-1"},
+		"items":[{"sku":"A","qty":1,"unit_price":0.19},{"sku":"B","qty":1,"unit_price":0.19}]}`)
+	if _, err := NewClient(srv.URL, time.Second, 1).Send(context.Background(), c); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(body, `"amount_tax_cents":3,"amount_total_cents":41`) {
+		t.Errorf("sent %s", body)
 	}
 }

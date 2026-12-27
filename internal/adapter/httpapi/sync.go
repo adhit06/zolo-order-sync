@@ -6,7 +6,9 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/labstack/echo/v4"
 
@@ -25,7 +27,11 @@ type jobResponse struct {
 }
 
 func (h syncHandler) enqueue(c echo.Context) error {
-	job, err := h.sync.Enqueue(c.Request().Context(), c.Param("id"))
+	id, err := orderID(c)
+	if err != nil {
+		return writeError(c, err)
+	}
+	job, err := h.sync.Enqueue(c.Request().Context(), id)
 	if err != nil {
 		return writeError(c, err)
 	}
@@ -34,11 +40,24 @@ func (h syncHandler) enqueue(c echo.Context) error {
 }
 
 func (h syncHandler) status(c echo.Context) error {
-	job, err := h.sync.Status(c.Request().Context(), c.Param("id"))
+	id, err := orderID(c)
+	if err != nil {
+		return writeError(c, err)
+	}
+	job, err := h.sync.Status(c.Request().Context(), id)
 	if err != nil {
 		return writeError(c, err)
 	}
 	return c.JSON(http.StatusOK, toResponse(job))
+}
+
+// orderID rejects what Postgres cannot even compare. No order has such an id.
+func orderID(c echo.Context) (string, error) {
+	id := c.Param("id")
+	if !utf8.ValidString(id) || strings.ContainsRune(id, 0) {
+		return "", domain.ErrOrderNotFound
+	}
+	return id, nil
 }
 
 func toResponse(j domain.Job) jobResponse {
