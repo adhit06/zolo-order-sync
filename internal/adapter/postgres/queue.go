@@ -21,7 +21,7 @@ type Queue struct{ Pool *pgxpool.Pool }
 // claiming instead of waiting for them. attempts is counted here, not on
 // failure, so a job that kills its worker still uses up its budget.
 const claimSQL = `
-WITH next AS (
+WITH next AS MATERIALIZED (
 	SELECT id FROM sync_jobs
 	WHERE status = 'pending' AND run_after <= now() AND attempts < max_attempts
 	ORDER BY run_after, id

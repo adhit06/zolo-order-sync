@@ -42,7 +42,9 @@ func (d Dispatcher) Dispatch(ctx context.Context, c domain.Claim) {
 			log.Warn("could not store the ERP answer", "error", err)
 			err = d.Queue.Succeed(writeCtx, c, nil)
 		}
-		log.Info("order synced")
+		if err == nil {
+			log.Info("order synced")
+		}
 	case ctx.Err() != nil:
 		// Cut off by shutdown. The ERP may or may not have the order; the next
 		// attempt sends the same order id so the ERP can deduplicate.

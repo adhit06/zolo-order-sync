@@ -36,3 +36,14 @@ Notes are added per slice while working, not reconstructed at the end.
 - A second review found: an unreadable 2xx was retried (would double-book), an unstorable ERP
   answer could leave a booked job in flight, 401/403/404 failed orders permanently, the drain
   timer started late, and retry/fail paths had no tests. Fixed; this reversed an earlier choice.
+
+## Slice 4: tests for the hard parts
+- Claude Code wrote end-to-end tests that run the real worker binary, Postgres and the mock ERP.
+- Some guarantees were broken on purpose (no row lock at all, no drain, no dead-letter, retried
+  400, no lease reclaim) to confirm a test goes red.
+- That exercise exposed a timing-dependent test written by the model: a mock mode with
+  `for_seconds` could expire before the first call, so it failed for the wrong reason.
+  Modes are now switched based on what the ERP has received.
+- A second review showed the tests were weaker than claimed: removing only SKIP LOCKED,
+  ignoring run_after, dropping exponential growth, or float money math all stayed green, and the
+  double-submit test never raced the first insert. Added tests and re-broke the code for each.

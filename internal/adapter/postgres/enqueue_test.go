@@ -6,15 +6,16 @@ import (
 	"testing"
 
 	"order-sync/internal/adapter/postgres"
+	"order-sync/internal/testsupport"
 	"order-sync/internal/usecase"
 )
 
 // Needs a real database: the guarantee comes from Postgres, not from Go.
 func TestConcurrentSubmitCreatesOneJob(t *testing.T) {
 	ctx := context.Background()
-	pool := newDB(t)
+	pool, _ := testsupport.NewDB(t)
 	const id = "ord_race"
-	addOrder(t, pool, id)
+	testsupport.AddOrder(t, pool, id)
 
 	jobs := postgres.Jobs{Pool: pool}
 	order, err := postgres.Orders{Pool: pool}.Get(ctx, id)

@@ -24,3 +24,13 @@ func TestBackoffGrowsAndIsCapped(t *testing.T) {
 		}
 	}
 }
+
+func TestBackoffHasJitter(t *testing.T) {
+	seen := map[time.Duration]bool{}
+	for range 100 {
+		seen[Backoff(5, time.Second, time.Minute)] = true
+	}
+	if len(seen) < 50 {
+		t.Errorf("only %d distinct delays in 100", len(seen))
+	}
+}

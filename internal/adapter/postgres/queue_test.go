@@ -10,14 +10,15 @@ import (
 
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/domain"
+	"order-sync/internal/testsupport"
 )
 
 func TestConcurrentClaimsDoNotOverlap(t *testing.T) {
 	ctx := context.Background()
-	pool := newDB(t)
+	pool, _ := testsupport.NewDB(t)
 	for i := range 50 {
 		id := fmt.Sprintf("ord_%d", i)
-		addOrder(t, pool, id)
+		testsupport.AddOrder(t, pool, id)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO sync_jobs (order_id, tenant_id, payload)
 		SELECT order_id, tenant_id, payload FROM orders`); err != nil {
@@ -61,8 +62,8 @@ func TestConcurrentClaimsDoNotOverlap(t *testing.T) {
 
 func TestLeaseFencingReleaseAndReap(t *testing.T) {
 	ctx := context.Background()
-	pool := newDB(t)
-	addOrder(t, pool, "ord_1")
+	pool, _ := testsupport.NewDB(t)
+	testsupport.AddOrder(t, pool, "ord_1")
 	if _, err := pool.Exec(ctx, `INSERT INTO sync_jobs (order_id, tenant_id, payload, max_attempts)
 		SELECT order_id, tenant_id, payload, 2 FROM orders`); err != nil {
 		t.Fatal(err)
@@ -113,11 +114,11 @@ func TestLeaseFencingReleaseAndReap(t *testing.T) {
 
 func TestOutcomesAreStored(t *testing.T) {
 	ctx := context.Background()
-	pool := newDB(t)
+	pool, _ := testsupport.NewDB(t)
 	queue := postgres.Queue{Pool: pool}
 	claim := func(id string, maxAttempts int) domain.Claim {
 		t.Helper()
-		addOrder(t, pool, id)
+		testsupport.AddOrder(t, pool, id)
 		if _, err := pool.Exec(ctx, `INSERT INTO sync_jobs (order_id, tenant_id, payload, max_attempts)
 			SELECT order_id, tenant_id, payload, $2 FROM orders WHERE order_id = $1`, id, maxAttempts); err != nil {
 			t.Fatal(err)
@@ -160,7 +161,40 @@ func TestOutcomesAreStored(t *testing.T) {
 	}
 	check("fail", "failed no", queue.Fail(ctx, claim("fail", 3), "no", "d"))
 
+	// The retried job is scheduled in an hour, so nothing is due.
+	if claims, err := queue.Claim(ctx, "w", 10, time.Minute); err != nil || len(claims) != 0 {
+		t.Errorf("claimed before run_after: %v, %v", claims, err)
+	}
+
 	if err := queue.Release(ctx, ok); !errors.Is(err, domain.ErrLeaseLost) {
 		t.Errorf("release after finish: %v", err)
+	}
+}
+
+// A second worker must not queue up behind rows another one is claiming.
+func TestClaimPassesOverLockedRows(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testsupport.NewDB(t)
+	for _, id := range []string{"locked", "free"} {
+		testsupport.AddOrder(t, pool, id)
+		if _, err := pool.Exec(ctx, `INSERT INTO sync_jobs (order_id, tenant_id, payload)
+			SELECT order_id, tenant_id, payload FROM orders WHERE order_id = $1`, id); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT 1 FROM sync_jobs WHERE order_id = 'locked' FOR UPDATE`); err != nil {
+		t.Fatal(err)
+	}
+
+	short, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	claims, err := postgres.Queue{Pool: pool}.Claim(short, "w", 2, time.Minute)
+	if err != nil || len(claims) != 1 || claims[0].OrderID != "free" {
+		t.Fatalf("got %v, %v; want only the unlocked job, without waiting", claims, err)
 	}
 }

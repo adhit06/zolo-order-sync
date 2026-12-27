@@ -1,6 +1,5 @@
 # Local development only: the database password is not a real secret.
 x-app: &app
-  build: .
   image: order-sync:dev
   environment:
     DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
@@ -21,7 +20,7 @@ services:
     ports:
       - "127.0.0.1:5433:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U app -d ordersync"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U app -d ordersync"]
       interval: 2s
       timeout: 3s
       retries: 30
@@ -35,6 +34,7 @@ services:
 
   api:
     <<: *app
+    build: . # only here: two services building one tag can collide
     environment:
       DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
       SEED_ORDERS: "true"

@@ -79,6 +79,10 @@ func LoadWorker() (Worker, error) {
 	if !(w.ERPTimeout < w.DrainGrace && w.DrainGrace < w.Lease) {
 		return Worker{}, errors.New("need ERP_TIMEOUT < DRAIN_GRACE < LEASE")
 	}
+	// Or a slow result write could lose the lease after the ERP has the order.
+	if w.ERPTimeout+writeMargin >= w.Lease {
+		return Worker{}, errors.New("need ERP_TIMEOUT + 5s < LEASE")
+	}
 	if w.DrainGrace+writeMargin >= w.StopTimeout {
 		return Worker{}, errors.New("need DRAIN_GRACE + 5s < STOP_TIMEOUT")
 	}

@@ -1,4 +1,5 @@
-package postgres_test
+// Package testsupport holds what integration tests share. Only tests import it.
+package testsupport
 
 import (
 	"context"
@@ -14,14 +15,26 @@ import (
 	"order-sync/internal/adapter/postgres"
 )
 
-// newDB creates a migrated, empty database and drops it after the test.
-// TEST_DATABASE_URL must be a URL with the right to create databases.
-func newDB(t *testing.T) *pgxpool.Pool {
+// Env returns a setting an integration test needs. Without it the test is
+// skipped, or fails when REQUIRE_INTEGRATION=1, so CI cannot skip silently.
+func Env(t *testing.T, name string) string {
 	t.Helper()
-	base := os.Getenv("TEST_DATABASE_URL")
-	if base == "" {
-		t.Skip("TEST_DATABASE_URL is not set")
+	v := os.Getenv(name)
+	if v == "" {
+		if os.Getenv("REQUIRE_INTEGRATION") == "1" {
+			t.Fatalf("%s is not set", name)
+		}
+		t.Skipf("%s is not set", name)
 	}
+	return v
+}
+
+// NewDB creates a migrated, empty database and drops it after the test, so
+// running workers cannot take a test's jobs. TEST_DATABASE_URL must be a URL
+// with the right to create databases.
+func NewDB(t *testing.T) (*pgxpool.Pool, string) {
+	t.Helper()
+	base := Env(t, "TEST_DATABASE_URL")
 	u, err := url.Parse(base)
 	if err != nil {
 		t.Fatal(err)
@@ -51,11 +64,11 @@ func newDB(t *testing.T) *pgxpool.Pool {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close) // runs before the database is dropped
-	return pool
+	return pool, u.String()
 }
 
-// addOrder stores a confirmed one-line order.
-func addOrder(t *testing.T, pool *pgxpool.Pool, id string) {
+// AddOrder stores a confirmed one-line order.
+func AddOrder(t *testing.T, pool *pgxpool.Pool, id string) {
 	t.Helper()
 	_, err := pool.Exec(context.Background(), `
 		INSERT INTO orders (order_id, tenant_id, confirmed_at, payload)

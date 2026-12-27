@@ -3,7 +3,7 @@ package domain
 import "testing"
 
 func TestParseCents(t *testing.T) {
-	for in, want := range map[string]Cents{"18.5": 1850, "18.50": 1850, "12.0": 1200, "0": 0, "0.05": 5, "7": 700} {
+	for in, want := range map[string]Cents{"18.5": 1850, "1.15": 115, "0.29": 29, "18.50": 1850, "12.0": 1200, "0": 0, "0.05": 5, "7": 700} {
 		if got, err := ParseCents(in); err != nil || got != want {
 			t.Errorf("ParseCents(%q) = %d, %v; want %d", in, got, err, want)
 		}
@@ -38,6 +38,13 @@ func TestLineTotalAndPercent(t *testing.T) {
 	}
 	if got := LineTotal(5, 1, 1000); got != 5 {
 		t.Errorf("half up = %d, want 5", got)
+	}
+	// 31.5 exactly; float arithmetic lands just below and gives 31.
+	if got := LineTotal(45, 1, 3000); got != 32 {
+		t.Errorf("exact half = %d, want 32", got)
+	}
+	if got := Percent(19, 800); got != 2 { // 1.52
+		t.Errorf("SST rounding = %d, want 2", got)
 	}
 	if got := Percent(22650, 800); got != 1812 {
 		t.Errorf("8%% SST = %d, want 1812", got)

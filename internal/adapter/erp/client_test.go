@@ -110,3 +110,14 @@ func TestAnySuccessStatusMeansBooked(t *testing.T) {
 		}
 	}
 }
+
+// 5 cents less 10% is 4.5 a unit. The line rounds once (45), not per unit (50).
+func TestDiscountIsRoundedPerLine(t *testing.T) {
+	_, body, err := alpha{}.Build(domain.Order{
+		Customer: domain.Customer{ExternalRef: "C-1"},
+		Items:    []domain.Item{{SKU: "A", Qty: 10, UnitPrice: "0.05", DiscountPercent: "10"}},
+	})
+	if err != nil || body.(alphaOrder).Total != 45 {
+		t.Fatalf("got %+v, %v; want total 45", body, err)
+	}
+}

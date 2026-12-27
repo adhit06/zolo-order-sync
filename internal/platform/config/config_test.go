@@ -12,6 +12,7 @@ func TestLoadWorkerTimings(t *testing.T) {
 		"drain longer than lease":   {map[string]string{"LEASE": "15s"}, false},
 		"drain too close to stop":   {map[string]string{"DRAIN_GRACE": "29s", "LEASE": "60s"}, false},
 		"longer stop timeout helps": {map[string]string{"DRAIN_GRACE": "29s", "LEASE": "60s", "STOP_TIMEOUT": "40s"}, true},
+		"lease too close to call":   {map[string]string{"ERP_TIMEOUT": "17s", "DRAIN_GRACE": "20s", "LEASE": "21s"}, false},
 		"not a duration":            {map[string]string{"LEASE": "30"}, false},
 	} {
 		t.Run(name, func(t *testing.T) {

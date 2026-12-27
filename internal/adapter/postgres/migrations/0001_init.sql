@@ -16,7 +16,7 @@ CREATE TABLE sync_jobs (
                     CHECK (status IN ('pending', 'in_flight', 'succeeded', 'failed', 'dead')),
     payload         JSONB NOT NULL,    -- snapshot taken at enqueue
     attempts        INT NOT NULL DEFAULT 0,
-    max_attempts    INT NOT NULL DEFAULT 10 CHECK (max_attempts > 0),
+    max_attempts    INT NOT NULL DEFAULT 20 CHECK (max_attempts > 0),
     run_after       TIMESTAMPTZ NOT NULL DEFAULT now(),
     lease_until     TIMESTAMPTZ,
     lease_token     UUID,              -- fencing token, new on every claim

@@ -71,3 +71,25 @@ func TestDispatchOutcomes(t *testing.T) {
 		}
 	}
 }
+
+// The wait must grow with the attempt number, not stay at the base delay.
+func TestRetryDelayGrowsWithAttempts(t *testing.T) {
+	d := usecase.Dispatcher{ERP: answer{err: errors.New("x")}, BaseDelay: time.Second, MaxDelay: time.Minute}
+	longest := func(attempt int) (max time.Duration) {
+		for range 200 {
+			queue := &recorder{}
+			d.Queue = queue
+			d.Dispatch(context.Background(), domain.Claim{Attempts: attempt})
+			if queue.delay > max {
+				max = queue.delay
+			}
+		}
+		return max
+	}
+	if got := longest(1); got > time.Second+time.Millisecond {
+		t.Errorf("attempt 1 waited %v, want at most 1s", got)
+	}
+	if got := longest(5); got <= 8*time.Second || got > 16*time.Second+time.Millisecond {
+		t.Errorf("attempt 5 waited at most %v, want between 8s and 16s", got)
+	}
+}
