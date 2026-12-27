@@ -27,3 +27,19 @@ func TestParseDiscount(t *testing.T) {
 		}
 	}
 }
+
+func TestLineTotalAndPercent(t *testing.T) {
+	if got := LineTotal(1850, 10, 1000); got != 16650 {
+		t.Errorf("exercise example = %d, want 16650", got)
+	}
+	// 5 cents less 10% is 4.5 per unit: rounding per unit would give 50.
+	if got := LineTotal(5, 10, 1000); got != 45 {
+		t.Errorf("line rounding = %d, want 45", got)
+	}
+	if got := LineTotal(5, 1, 1000); got != 5 {
+		t.Errorf("half up = %d, want 5", got)
+	}
+	if got := Percent(22650, 800); got != 1812 {
+		t.Errorf("8%% SST = %d, want 1812", got)
+	}
+}

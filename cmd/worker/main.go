@@ -3,13 +3,17 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
+	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/platform/config"
+	"order-sync/internal/usecase"
 )
 
 func main() {
@@ -32,7 +36,35 @@ func run() error {
 		return err
 	}
 
-	slog.Info("ready") // the claim loop arrives in slice 3
-	<-ctx.Done()
+	wcfg, err := config.LoadWorker()
+	if err != nil {
+		return err
+	}
+	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close() // runs after the worker has drained
+
+	host, err := os.Hostname()
+	if err != nil {
+		return err
+	}
+	worker := usecase.Worker{
+		Dispatcher: usecase.Dispatcher{
+			Queue:     postgres.Queue{Pool: pool},
+			ERP:       erp.NewClient(wcfg.ERPBaseURL, wcfg.ERPTimeout),
+			BaseDelay: time.Second,
+			MaxDelay:  2 * time.Minute,
+		},
+		Owner:       fmt.Sprintf("%s/%d", host, os.Getpid()),
+		Concurrency: wcfg.Concurrency,
+		Lease:       wcfg.Lease,
+		Grace:       wcfg.DrainGrace,
+		Poll:        500 * time.Millisecond,
+		ReapEvery:   5 * time.Second,
+	}
+	slog.Info("ready", "concurrency", wcfg.Concurrency)
+	worker.Run(ctx)
 	return nil
 }

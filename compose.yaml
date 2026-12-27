@@ -46,6 +46,9 @@ services:
   worker:
     <<: *app
     entrypoint: ["/usr/local/bin/worker"]
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
+      ERP_BASE_URL: http://mock-erp:8080
     # Must exceed the worker's drain grace period. The default 10s would not.
     stop_grace_period: 30s
     deploy:

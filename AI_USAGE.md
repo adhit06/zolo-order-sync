@@ -23,3 +23,16 @@ Notes are added per slice while working, not reconstructed at the end.
 - A second review (separate agent) found: integration tests shared the live queue database, no
   request deadline, payload tenant not checked against the row, unbounded startup wait, and no
   database constraint tying status to the lease. Fixed before the worker.
+
+## Slice 3: worker
+- Claude Code wrote claiming, leases, reaper, backoff, drain, tenant adapters and tests.
+- The first version of one test had a data race (shared variables across subtests); the race
+  detector caught it.
+- The earlier draft design rounded the discounted unit price before multiplying by quantity;
+  replaced by rounding the line total once.
+- Checked: go test -race, and through compose: error_500, validation_400, refuse, slow past the
+  client timeout, SIGTERM mid-dispatch, kill -9 mid-dispatch.
+- The timeout and kill -9 cases rely on the mock's deduplication (MOCK_DEDUP=on).
+- A second review found: an unreadable 2xx was retried (would double-book), an unstorable ERP
+  answer could leave a booked job in flight, 401/403/404 failed orders permanently, the drain
+  timer started late, and retry/fail paths had no tests. Fixed; this reversed an earlier choice.

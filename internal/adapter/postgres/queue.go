@@ -1,0 +1,128 @@
+package postgres
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"order-sync/internal/domain"
+)
+
+// Queue is the worker side of sync_jobs. All times come from the database
+// clock, so replicas with skewed clocks agree on when a lease expires.
+type Queue struct{ Pool *pgxpool.Pool }
+
+// claimSQL: SKIP LOCKED makes a second worker pass over rows another one is
+// claiming instead of waiting for them. attempts is counted here, not on
+// failure, so a job that kills its worker still uses up its budget.
+const claimSQL = `
+WITH next AS (
+	SELECT id FROM sync_jobs
+	WHERE status = 'pending' AND run_after <= now() AND attempts < max_attempts
+	ORDER BY run_after, id
+	LIMIT $1
+	FOR UPDATE SKIP LOCKED
+)
+UPDATE sync_jobs j SET
+	status      = 'in_flight',
+	attempts    = j.attempts + 1,
+	lease_token = gen_random_uuid(),
+	lease_until = now() + make_interval(secs => $2),
+	lease_owner = $3,
+	updated_at  = now()
+FROM next
+WHERE j.id = next.id
+RETURNING j.id, j.order_id, j.tenant_id, j.payload, j.attempts, j.max_attempts, j.lease_token::text`
+
+func (q Queue) Claim(ctx context.Context, owner string, n int, lease time.Duration) ([]domain.Claim, error) {
+	rows, err := q.Pool.Query(ctx, claimSQL, n, lease.Seconds(), owner)
+	if err != nil {
+		return nil, fmt.Errorf("claim: %w", err)
+	}
+	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Claim, error) {
+		var c domain.Claim
+		err := row.Scan(&c.JobID, &c.OrderID, &c.TenantID, &c.Payload, &c.Attempts, &c.MaxAttempts, &c.LeaseToken)
+		return c, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("claim: %w", err)
+	}
+	return claims, nil
+}
+
+// finish runs an update fenced by the lease token. $1 is the job id and $2 the
+// token; matching no row means the lease was taken away.
+func (q Queue) finish(ctx context.Context, c domain.Claim, set string, args ...any) (domain.Status, error) {
+	var status domain.Status
+	err := q.Pool.QueryRow(ctx, `UPDATE sync_jobs SET `+set+`,
+			lease_token = NULL, lease_until = NULL, lease_owner = NULL, updated_at = now()
+		WHERE id = $1 AND lease_token = $2::uuid
+		RETURNING status`,
+		append([]any{c.JobID, c.LeaseToken}, args...)...,
+	).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", domain.ErrLeaseLost
+	}
+	if err != nil {
+		return "", fmt.Errorf("update job: %w", err)
+	}
+	return status, nil
+}
+
+func (q Queue) Succeed(ctx context.Context, c domain.Claim, erpResponse []byte) error {
+	var response any // NULL when the ERP gave nothing readable
+	if erpResponse != nil {
+		response = string(erpResponse)
+	}
+	_, err := q.finish(ctx, c,
+		`status = 'succeeded', erp_response = $3::jsonb, last_error = NULL, error_detail = NULL`,
+		response)
+	return err
+}
+
+// clean makes outside text storable: Postgres rejects NUL and invalid UTF-8,
+// and a rejected write would leave the job in flight until it is sent again.
+func clean(s string) string {
+	return strings.ReplaceAll(strings.ToValidUTF8(s, "?"), "\x00", "")
+}
+
+func (q Queue) Retry(ctx context.Context, c domain.Claim, delay time.Duration, public, detail string) (domain.Status, error) {
+	return q.finish(ctx, c, `
+		status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
+		run_after = now() + make_interval(secs => $3),
+		last_error = $4, error_detail = $5`,
+		delay.Seconds(), clean(public), clean(detail))
+}
+
+func (q Queue) Fail(ctx context.Context, c domain.Claim, public, detail string) error {
+	_, err := q.finish(ctx, c, `status = 'failed', last_error = $3, error_detail = $4`, clean(public), clean(detail))
+	return err
+}
+
+func (q Queue) Release(ctx context.Context, c domain.Claim) error {
+	_, err := q.finish(ctx, c, `status = 'pending', attempts = attempts - 1, run_after = now()`)
+	return err
+}
+
+// Reap returns expired jobs to the queue. Without the max_attempts check, a
+// job that crashes its worker every time would loop forever.
+func (q Queue) Reap(ctx context.Context) (int, error) {
+	tag, err := q.Pool.Exec(ctx, `
+		UPDATE sync_jobs SET
+			status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
+			run_after = now(),
+			last_error = 'the sync was interrupted before the ERP answered',
+			error_detail = 'lease expired, owner ' || COALESCE(lease_owner, 'unknown'),
+			lease_token = NULL, lease_until = NULL, lease_owner = NULL,
+			updated_at = now()
+		WHERE status = 'in_flight' AND lease_until < now()`)
+	if err != nil {
+		return 0, fmt.Errorf("reap: %w", err)
+	}
+	return int(tag.RowsAffected()), nil
+}

@@ -3,6 +3,7 @@ package usecase
 
 import (
 	"context"
+	"time"
 
 	"order-sync/internal/domain"
 )
@@ -18,4 +19,25 @@ type JobRepo interface {
 	Enqueue(ctx context.Context, order domain.OrderRecord) (created bool, err error)
 	// Get returns domain.ErrJobNotFound if the order was never submitted.
 	Get(ctx context.Context, orderID string) (domain.Job, error)
+}
+
+// Queue is the worker's view of the jobs. Every method that takes a Claim
+// writes only while the claim's lease token is current, and returns
+// domain.ErrLeaseLost otherwise.
+type Queue interface {
+	// Claim leases up to n due jobs. Concurrent callers never get the same job.
+	Claim(ctx context.Context, owner string, n int, lease time.Duration) ([]domain.Claim, error)
+	Succeed(ctx context.Context, c domain.Claim, erpResponse []byte) error
+	// Retry schedules another attempt, or dead-letters the job if none are left.
+	Retry(ctx context.Context, c domain.Claim, delay time.Duration, public, detail string) (domain.Status, error)
+	Fail(ctx context.Context, c domain.Claim, public, detail string) error
+	// Release gives the job back without using up the attempt.
+	Release(ctx context.Context, c domain.Claim) error
+	// Reap takes back jobs whose lease expired and returns how many.
+	Reap(ctx context.Context) (int, error)
+}
+
+// ERP sends one order. Errors are *domain.DispatchError.
+type ERP interface {
+	Send(ctx context.Context, c domain.Claim) (response []byte, err error)
 }

@@ -12,6 +12,21 @@ type Cents int64
 // maxHundredths keeps later multiplications far away from int64 overflow.
 const maxHundredths = 1_000_000_000
 
+// maxGross bounds price times quantity, so that LineTotal cannot overflow.
+const maxGross = 900_000_000_000_000
+
+// LineTotal applies the discount to the whole line and rounds half up once.
+// Rounding the unit price first would multiply the rounding error by qty.
+// 1850 x 10 at 1000 basis points (10%) = 16650.
+func LineTotal(unit Cents, qty, discountBps int64) Cents {
+	return Cents((int64(unit)*qty*(10_000-discountBps) + 5_000) / 10_000)
+}
+
+// Percent returns bps basis points of amount, rounded half up.
+func Percent(amount Cents, bps int64) Cents {
+	return Cents((int64(amount)*bps + 5_000) / 10_000)
+}
+
 // parseHundredths turns a non-negative decimal with at most two places into
 // an integer number of hundredths: "18.5" -> 1850.
 func parseHundredths(s string) (int64, error) {

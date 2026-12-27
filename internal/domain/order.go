@@ -73,8 +73,12 @@ func (o Order) Validate() error {
 		if it.Qty <= 0 || it.Qty > maxQty {
 			return invalid("item %d has an invalid quantity", line)
 		}
-		if _, err := ParseCents(it.UnitPrice.String()); err != nil {
+		unit, err := ParseCents(it.UnitPrice.String())
+		if err != nil {
 			return invalid("item %d has an invalid unit price", line)
+		}
+		if int64(unit) > maxGross/it.Qty {
+			return invalid("item %d is too large", line)
 		}
 		if _, err := ParseDiscount(it.DiscountPercent.String()); err != nil {
 			return invalid("item %d has an invalid discount", line)
