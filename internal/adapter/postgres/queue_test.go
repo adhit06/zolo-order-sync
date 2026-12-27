@@ -198,3 +198,70 @@ func TestClaimPassesOverLockedRows(t *testing.T) {
 		t.Fatalf("got %v, %v; want only the unlocked job, without waiting", claims, err)
 	}
 }
+
+func TestSucceedStoresTheERPReference(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testsupport.NewDB(t)
+	testsupport.LoadJobs(t, pool, 0, 2)
+	queue := postgres.Queue{Pool: pool}
+	claims, err := queue.Claim(ctx, "w", 2, time.Minute)
+	if err != nil || len(claims) != 2 {
+		t.Fatalf("claim: %v, %v", claims, err)
+	}
+	want := map[string]string{claims[0].OrderID: "ERP-7", claims[1].OrderID: ""}
+	if err := queue.Succeed(ctx, claims[0], []byte(`{"erp_reference":"ERP-7"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.Succeed(ctx, claims[1], nil); err != nil { // unreadable answer
+		t.Fatal(err)
+	}
+	for id, ref := range want {
+		var got string
+		if err := pool.QueryRow(ctx, `SELECT erp_reference FROM sync_jobs WHERE order_id = $1`, id).Scan(&got); err != nil || got != ref {
+			t.Errorf("%s: erp_reference %q, %v; want %q", id, got, err, ref)
+		}
+	}
+}
+
+func TestBackfillFillsOldRowsOnce(t *testing.T) {
+	ctx := context.Background()
+	pool, _ := testsupport.NewDB(t)
+	testsupport.LoadJobs(t, pool, 5, 1) // loaded without a reference
+
+	for run, want := range []int64{5, 0} {
+		got, err := postgres.BackfillERPReference(ctx, pool, 2)
+		if err != nil || got != want {
+			t.Fatalf("run %d: updated %d, %v; want %d", run+1, got, err, want)
+		}
+	}
+	var wrong int
+	err := pool.QueryRow(ctx, `SELECT count(*) FROM sync_jobs
+		WHERE erp_reference <> CASE WHEN status = 'succeeded' THEN 'OLD-' || order_id ELSE '' END`).Scan(&wrong)
+	if err != nil || wrong != 0 {
+		t.Fatalf("%d rows wrong, %v", wrong, err)
+	}
+}
+
+// Orders keep arriving while the backfill runs. It must still come to an end.
+func TestBackfillEndsWhileOrdersArrive(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, _ := testsupport.NewDB(t)
+	testsupport.LoadJobs(t, pool, 5, 0)
+	// Every batch the backfill writes brings one new order with it.
+	if _, err := pool.Exec(ctx, `
+		CREATE FUNCTION add_order() RETURNS trigger LANGUAGE plpgsql AS $$
+		DECLARE new_id text := 'live_' || gen_random_uuid();
+		BEGIN
+			INSERT INTO orders (order_id, tenant_id, payload) VALUES (new_id, 'tenant_alpha', '{}');
+			INSERT INTO sync_jobs (order_id, tenant_id, payload) VALUES (new_id, 'tenant_alpha', '{}');
+			RETURN NULL;
+		END $$;
+		CREATE TRIGGER arrivals AFTER UPDATE ON sync_jobs FOR EACH STATEMENT EXECUTE FUNCTION add_order()`); err != nil {
+		t.Fatal(err)
+	}
+
+	if got, err := postgres.BackfillERPReference(ctx, pool, 2); err != nil || got != 5 {
+		t.Fatalf("updated %d, %v; want 5", got, err)
+	}
+}

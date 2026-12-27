@@ -1,0 +1,103 @@
+package postgres_test
+
+import (
+	"context"
+	"testing"
+	"time"
+
+	"order-sync/internal/adapter/postgres"
+	"order-sync/internal/testsupport"
+)
+
+// A long transaction holds the table for longer than lock_timeout. The
+// migration must step aside and try again, not fail the start-up.
+func TestMigrationWaitsOutALock(t *testing.T) {
+	ctx := context.Background()
+	pool, dbURL := testsupport.NewDB(t)
+	if _, err := pool.Exec(ctx, `ALTER TABLE sync_jobs DROP COLUMN erp_reference;
+		DELETE FROM schema_migrations WHERE version LIKE '%0002%'`); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `SELECT count(*) FROM sync_jobs`); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- postgres.Migrate(ctx, dbURL, nil) }()
+	select {
+	case err := <-done:
+		t.Fatalf("migration ended while the table was held: %v", err)
+	case <-time.After(3 * time.Second):
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A concurrent build that failed leaves an INVALID index behind.
+func TestInvalidIndexIsRebuilt(t *testing.T) {
+	ctx := context.Background()
+	pool, dbURL := testsupport.NewDB(t)
+	if _, err := pool.Exec(ctx, `
+		UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'sync_jobs_tenant_status_idx'::regclass;
+		DELETE FROM schema_migrations WHERE version LIKE '%0003%'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := postgres.Migrate(ctx, dbURL, nil); err != nil {
+		t.Fatal(err)
+	}
+	var valid bool
+	err := pool.QueryRow(ctx, `SELECT indisvalid FROM pg_index
+		WHERE indexrelid = 'sync_jobs_tenant_status_idx'::regclass`).Scan(&valid)
+	if err != nil || !valid {
+		t.Fatalf("index valid = %v, %v", valid, err)
+	}
+}
+
+// The index build must not stop writes, claims included. A plain CREATE INDEX
+// would queue behind the open transaction, and every later write behind it.
+// The load test is too small to show this: there the build takes milliseconds.
+func TestIndexBuildDoesNotBlockWrites(t *testing.T) {
+	ctx := context.Background()
+	pool, dbURL := testsupport.NewDB(t)
+	testsupport.LoadJobs(t, pool, 0, 2)
+	if _, err := pool.Exec(ctx, `DROP INDEX sync_jobs_tenant_status_idx;
+		DELETE FROM schema_migrations WHERE version LIKE '%0003%'`); err != nil {
+		t.Fatal(err)
+	}
+
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	const touch = `UPDATE sync_jobs SET updated_at = now() WHERE order_id = $1`
+	if _, err := tx.Exec(ctx, touch, "todo_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() { done <- postgres.Migrate(ctx, dbURL, nil) }()
+	time.Sleep(500 * time.Millisecond) // let the build start waiting
+
+	writeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if _, err := pool.Exec(writeCtx, touch, "todo_2"); err != nil {
+		t.Errorf("a write was blocked while the index was being built: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

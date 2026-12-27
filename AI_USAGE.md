@@ -78,4 +78,6 @@ Notes are added per slice while working, not reconstructed at the end.
 - Claude Code wrote the GitHub Actions workflow: checks, one image build, scan, promotion by digest.
 - It found that required reviewers are not offered for private repositories on this plan, so the
   production job does not run until the repository is public and a reviewer is configured.
+- Slice 8 (online migration): written by the model; I chose to fill `erp_reference` in Go code rather than with a trigger. Two things the model got wrong or nearly missed: the first version of its load helper did not run (untyped SQL parameters), and its load test stayed green with a blocking `CREATE INDEX`, because at 100k rows the build takes milliseconds. A separate lock test was added for that. Each new test was made to fail once.
+- A review after slice 8 found three problems in the model's own code: the backfill never ended while new orders kept arriving, the load test could time out on a slow runner, and the worker migrated the schema before validating its settings. It also found that CI never ran the full `docker compose up`.
 

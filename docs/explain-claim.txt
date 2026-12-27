@@ -1,0 +1,43 @@
+Claim query with 100,000 finished and 1,000 pending jobs (make explain).
+
+WITH next AS MATERIALIZED (
+	SELECT id FROM sync_jobs
+	WHERE status = 'pending' AND run_after <= now() AND attempts < max_attempts
+	ORDER BY run_after, id
+	LIMIT $1
+	FOR UPDATE SKIP LOCKED
+)
+UPDATE sync_jobs j SET
+	status      = 'in_flight',
+	attempts    = j.attempts + 1,
+	lease_token = gen_random_uuid(),
+	lease_until = now() + make_interval(secs => $2),
+	lease_owner = $3,
+	updated_at  = now()
+FROM next
+WHERE j.id = next.id
+RETURNING j.id, j.order_id, j.tenant_id, j.payload, j.attempts, j.max_attempts, j.lease_token::text,
+	COALESCE(j.trace_context, ''), j.created_at
+
+Update on sync_jobs j  (cost=20.64..53.72 rows=4 width=138) (actual time=0.313..0.361 rows=4 loops=1)
+  Buffers: shared hit=83 dirtied=2 written=1
+  CTE next
+    ->  Limit  (cost=0.28..20.35 rows=4 width=22) (actual time=0.037..0.041 rows=4 loops=1)
+          Buffers: shared hit=8
+          ->  LockRows  (cost=0.28..1620.96 rows=323 width=22) (actual time=0.036..0.039 rows=4 loops=1)
+                Buffers: shared hit=8
+                ->  Index Scan using sync_jobs_claim_idx on sync_jobs  (cost=0.28..1617.73 rows=323 width=22) (actual time=0.011..0.013 rows=4 loops=1)
+                      Index Cond: (run_after <= now())
+                      Filter: ((attempts < max_attempts) AND (status = 'pending'::text))
+                      Buffers: shared hit=4
+  ->  Nested Loop  (cost=0.29..33.37 rows=4 width=138) (actual time=0.141..0.157 rows=4 loops=1)
+        Buffers: shared hit=20
+        ->  CTE Scan on next  (cost=0.00..0.08 rows=4 width=40) (actual time=0.045..0.050 rows=4 loops=1)
+              Buffers: shared hit=8
+        ->  Index Scan using sync_jobs_pkey on sync_jobs j  (cost=0.29..8.31 rows=1 width=18) (actual time=0.003..0.003 rows=1 loops=4)
+              Index Cond: (id = next.id)
+              Buffers: shared hit=12
+Planning:
+  Buffers: shared hit=107 read=1
+Planning Time: 0.665 ms
+Execution Time: 0.516 ms

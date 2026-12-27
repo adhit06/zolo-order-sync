@@ -71,11 +71,16 @@ var setupTracing = sync.OnceValue(func() error {
 
 func newSystem(t *testing.T) *system {
 	t.Helper()
+	return newSystemOn(t, testsupport.NewDB)
+}
+
+func newSystemOn(t *testing.T, database func(*testing.T) (*pgxpool.Pool, string)) *system {
+	t.Helper()
 	if err := setupTracing(); err != nil {
 		t.Fatal(err)
 	}
 	erpURL := testsupport.Env(t, "TEST_ERP_URL")
-	pool, dbURL := testsupport.NewDB(t)
+	pool, dbURL := database(t)
 	metrics := telemetry.NewMetrics(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
 	router := httpapi.NewRouter(usecase.Sync{
 		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool}, Metrics: metrics,
@@ -159,7 +164,12 @@ func (s *system) status(orderID string) string {
 
 func (s *system) eventually(what string, ok func() bool) {
 	s.t.Helper()
-	for deadline := time.Now().Add(30 * time.Second); !ok(); time.Sleep(50 * time.Millisecond) {
+	s.within(30*time.Second, what, ok)
+}
+
+func (s *system) within(limit time.Duration, what string, ok func() bool) {
+	s.t.Helper()
+	for deadline := time.Now().Add(limit); !ok(); time.Sleep(50 * time.Millisecond) {
 		if time.Now().After(deadline) {
 			s.t.Fatalf("timed out waiting for %s", what)
 		}
@@ -199,7 +209,12 @@ type worker struct {
 // startWorker runs the real binary. extra overrides the settings.
 func (s *system) startWorker(extra ...string) *worker {
 	s.t.Helper()
-	w := &worker{cmd: exec.Command(workerBinary), logs: &output{}, exited: make(chan error, 1)}
+	return s.startBinary(workerBinary, extra...)
+}
+
+func (s *system) startBinary(binary string, extra ...string) *worker {
+	s.t.Helper()
+	w := &worker{cmd: exec.Command(binary), logs: &output{}, exited: make(chan error, 1)}
 	w.cmd.Env = append([]string{
 		"DATABASE_URL=" + s.dbURL, "ERP_BASE_URL=" + s.erp,
 		"ERP_TIMEOUT=2s", "DRAIN_GRACE=3s", "LEASE=8s",

@@ -17,6 +17,28 @@ test:
 	REQUIRE_INTEGRATION=1 TEST_DATABASE_URL="$(TEST_DATABASE_URL)" TEST_ERP_URL="$(TEST_ERP_URL)" \
 		go test -race -count=1 ./...
 
+# The previous release, whose workers keep running while the schema changes.
+OLD_REF ?= f5c5110
+TEST_ENV = REQUIRE_INTEGRATION=1 \
+	TEST_DATABASE_URL='postgres://app:app@127.0.0.1:5433/ordersync?sslmode=disable' \
+	TEST_ERP_URL=http://127.0.0.1:8081
+
+.PHONY: migrate-under-load
+migrate-under-load:
+	$(COMPOSE) up -d --build --wait postgres mock-erp
+	old=$$(mktemp -d) && trap 'rm -rf "$$old"' EXIT && \
+	git archive $(OLD_REF) | tar -x -C "$$old" && \
+	(cd "$$old" && go build -o worker ./cmd/worker) && \
+	$(TEST_ENV) MIGRATE_UNDER_LOAD=1 OLD_WORKER_BINARY="$$old/worker" \
+		go test -count=1 -v -run MigrateUnderLoad ./internal/e2e
+
+# The plan of the claim query on a large table, kept in docs/.
+.PHONY: explain
+explain:
+	$(COMPOSE) up -d --wait postgres
+	$(TEST_ENV) EXPLAIN_OUT='$(CURDIR)/docs/explain-claim.txt' \
+		go test -count=1 -run ExplainClaim ./internal/adapter/postgres
+
 # Static checks and tests for the infrastructure. No AWS account needed.
 .PHONY: tofu-check
 tofu-check:

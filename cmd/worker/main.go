@@ -70,15 +70,16 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	// Before migrating: a release with a bad setting must not change the schema.
+	wcfg, err := config.LoadWorker()
+	if err != nil {
+		return err
+	}
 	password, err := secrets.Source(ctx, cfg.DBSecretARN)
 	if err != nil {
 		return err
 	}
 	if err := postgres.Migrate(ctx, cfg.DatabaseURL, password); err != nil {
-		return err
-	}
-	wcfg, err := config.LoadWorker()
-	if err != nil {
 		return err
 	}
 	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL, password)

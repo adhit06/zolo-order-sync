@@ -81,7 +81,8 @@ func (q Queue) Succeed(ctx context.Context, c domain.Claim, erpResponse []byte) 
 		response = string(erpResponse)
 	}
 	_, err := q.finish(ctx, c,
-		`status = 'succeeded', erp_response = $3::jsonb, last_error = NULL, error_detail = NULL`,
+		`status = 'succeeded', erp_response = $3::jsonb, last_error = NULL, error_detail = NULL,
+		erp_reference = COALESCE($3::jsonb->>'erp_reference', '')`,
 		response)
 	return err
 }

@@ -4,13 +4,17 @@ package postgres
 import (
 	"context"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 //go:embed migrations/*.sql
@@ -18,6 +22,13 @@ var migrationFiles embed.FS
 
 // migrationLockKey is an arbitrary number shared by every process of this app.
 const migrationLockKey int64 = 7_411_001
+
+// A statement gives up after lock_timeout (2s) rather than make everyone queue
+// behind it, then tries again.
+const (
+	lockAttempts = 15
+	lockPause    = time.Second
+)
 
 // noTxMarker on the first line runs a file outside a transaction, which
 // CREATE INDEX CONCURRENTLY requires. Such a file must hold ONE statement:
@@ -69,7 +80,7 @@ func Migrate(ctx context.Context, databaseURL string, password PasswordFunc) err
 	sort.Strings(names)
 
 	for _, name := range names {
-		if err := apply(ctx, conn, name); err != nil {
+		if err := applyPatiently(ctx, conn, name); err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
 		}
 	}
@@ -96,6 +107,44 @@ func lock(ctx context.Context, conn *pgx.Conn) error {
 	}
 }
 
+func applyPatiently(ctx context.Context, conn *pgx.Conn, name string) error {
+	for attempt := 1; ; attempt++ {
+		err := apply(ctx, conn, name)
+		var pgErr *pgconn.PgError
+		if attempt == lockAttempts || !errors.As(err, &pgErr) || pgErr.Code != pgerrcodeLockNotAvailable {
+			return err
+		}
+		slog.Warn("migration could not get its lock, trying again", "migration", name, "attempt", attempt)
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(lockPause):
+		}
+	}
+}
+
+const pgerrcodeLockNotAvailable = "55P03"
+
+var concurrentIndex = regexp.MustCompile(`(?i)CREATE\s+(?:UNIQUE\s+)?INDEX\s+CONCURRENTLY\s+IF\s+NOT\s+EXISTS\s+(\w+)`)
+
+// dropInvalidIndex removes what a failed concurrent build leaves behind. Without
+// this, IF NOT EXISTS would accept the unusable index as done.
+func dropInvalidIndex(ctx context.Context, conn *pgx.Conn, statement string) error {
+	match := concurrentIndex.FindStringSubmatch(statement)
+	if match == nil {
+		return nil
+	}
+	var invalid bool
+	err := conn.QueryRow(ctx,
+		`SELECT EXISTS (SELECT 1 FROM pg_index WHERE indexrelid = to_regclass($1) AND NOT indisvalid)`,
+		match[1]).Scan(&invalid)
+	if err != nil || !invalid {
+		return err
+	}
+	_, err = conn.Exec(ctx, "DROP INDEX CONCURRENTLY IF EXISTS "+match[1]) // \w+ from our own file
+	return err
+}
+
 func apply(ctx context.Context, conn *pgx.Conn, name string) error {
 	var done bool
 	err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&done)
@@ -110,6 +159,9 @@ func apply(ctx context.Context, conn *pgx.Conn, name string) error {
 	const record = `INSERT INTO schema_migrations (version) VALUES ($1)`
 
 	if strings.HasPrefix(string(body), noTxMarker) {
+		if err := dropInvalidIndex(ctx, conn, string(body)); err != nil {
+			return err
+		}
 		if _, err := conn.Exec(ctx, string(body)); err != nil {
 			return err
 		}
