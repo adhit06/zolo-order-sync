@@ -27,7 +27,7 @@ func (q *oneJob) Succeed(context.Context, domain.Claim, []byte) error {
 	q.succeeded.Add(1)
 	return nil
 }
-func (q *oneJob) Reap(context.Context) (int, error) { return 0, nil }
+func (q *oneJob) Reap(context.Context) ([]domain.Reaped, error) { return nil, nil }
 
 type slowERP struct {
 	delay   time.Duration

@@ -47,3 +47,12 @@ Notes are added per slice while working, not reconstructed at the end.
 - A second review showed the tests were weaker than claimed: removing only SKIP LOCKED,
   ignoring run_after, dropping exponential growth, or float money math all stayed green, and the
   double-submit test never raced the first insert. Added tests and re-broke the code for each.
+
+## Slice 5: observability
+- Claude Code wrote tracing, trace ids in logs, Prometheus metrics and worker probes.
+- Checked: one trace in Jaeger from the API request through four worker attempts; new tests go
+  red when the stored trace context is ignored or dead letters are not counted.
+- Found while checking: compose tried to pull the locally built image and printed an error;
+  Jaeger v2 serves its query API under /api/v3.
+- A review before infrastructure work found: failure counters were absent from /metrics until the
+  first failure, nothing tested the reaper's span and counter, and the reap query had no deadline.

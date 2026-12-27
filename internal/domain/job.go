@@ -24,3 +24,9 @@ type Job struct {
 	LastError string
 	UpdatedAt time.Time
 }
+
+// QueueStats describes the unfinished jobs.
+type QueueStats struct {
+	Jobs      map[Status]int
+	OldestAge time.Duration // of pending and in-flight jobs
+}

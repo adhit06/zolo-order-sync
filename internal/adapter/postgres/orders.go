@@ -19,6 +19,8 @@ var seedSQL string
 type Orders struct{ Pool *pgxpool.Pool }
 
 func (o Orders) Get(ctx context.Context, orderID string) (domain.OrderRecord, error) {
+	ctx, span := startSpan(ctx, "db get order")
+	defer span.End()
 	r := domain.OrderRecord{ID: orderID}
 	err := o.Pool.QueryRow(ctx,
 		`SELECT tenant_id, confirmed_at, payload FROM orders WHERE order_id = $1`, orderID,

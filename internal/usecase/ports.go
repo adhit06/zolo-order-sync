@@ -33,11 +33,37 @@ type Queue interface {
 	Fail(ctx context.Context, c domain.Claim, public, detail string) error
 	// Release gives the job back without using up the attempt.
 	Release(ctx context.Context, c domain.Claim) error
-	// Reap takes back jobs whose lease expired and returns how many.
-	Reap(ctx context.Context) (int, error)
+	// Reap takes back jobs whose lease expired.
+	Reap(ctx context.Context) ([]domain.Reaped, error)
 }
 
 // ERP sends one order. Errors are *domain.DispatchError.
 type ERP interface {
 	Send(ctx context.Context, c domain.Claim) (response []byte, err error)
+}
+
+// Recorder counts what happens to jobs. A nil Recorder counts nothing.
+type Recorder interface {
+	Enqueued(tenant string)
+	Dispatched(tenant string)
+	Succeeded(tenant string, age time.Duration)
+	Retried(tenant string)
+	Failed(tenant string)
+	DeadLettered(tenant string)
+}
+
+type noRecorder struct{}
+
+func (noRecorder) Enqueued(string)                 {}
+func (noRecorder) Dispatched(string)               {}
+func (noRecorder) Succeeded(string, time.Duration) {}
+func (noRecorder) Retried(string)                  {}
+func (noRecorder) Failed(string)                   {}
+func (noRecorder) DeadLettered(string)             {}
+
+func orNop(r Recorder) Recorder {
+	if r == nil {
+		return noRecorder{}
+	}
+	return r
 }

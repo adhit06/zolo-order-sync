@@ -80,8 +80,8 @@ func TestLeaseFencingReleaseAndReap(t *testing.T) {
 	reap := func() {
 		t.Helper()
 		time.Sleep(20 * time.Millisecond)
-		if n, err := queue.Reap(ctx); err != nil || n != 1 {
-			t.Fatalf("reap: %d, %v", n, err)
+		if got, err := queue.Reap(ctx); err != nil || len(got) != 1 || got[0].OrderID != "ord_1" {
+			t.Fatalf("reap: %v, %v", got, err)
 		}
 	}
 

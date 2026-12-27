@@ -4,6 +4,7 @@ package e2e_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"syscall"
@@ -22,6 +24,7 @@ import (
 
 	"order-sync/internal/adapter/httpapi"
 	"order-sync/internal/adapter/postgres"
+	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/testsupport"
 	"order-sync/internal/usecase"
 )
@@ -59,13 +62,22 @@ type system struct {
 	api   string
 }
 
+// Traces are created, not exported: trace ids are what the tests look at.
+var setupTracing = sync.OnceValue(func() error {
+	_, err := telemetry.SetupTracing(context.Background(), "e2e")
+	return err
+})
+
 func newSystem(t *testing.T) *system {
 	t.Helper()
+	if err := setupTracing(); err != nil {
+		t.Fatal(err)
+	}
 	erp := testsupport.Env(t, "TEST_ERP_URL")
 	pool, dbURL := testsupport.NewDB(t)
 	router := httpapi.NewRouter(usecase.Sync{
 		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool},
-	}, pool)
+	}, pool, nil)
 	api := httptest.NewServer(router)
 	t.Cleanup(api.Close)
 
@@ -189,6 +201,7 @@ func (s *system) startWorker(extra ...string) *worker {
 	w.cmd.Env = append([]string{
 		"DATABASE_URL=" + s.dbURL, "ERP_BASE_URL=" + s.erp,
 		"ERP_TIMEOUT=2s", "DRAIN_GRACE=3s", "LEASE=8s",
+		"HTTP_ADDR=127.0.0.1:0", // a free port, several workers run at once
 	}, extra...)
 	w.cmd.Stdout, w.cmd.Stderr = w.logs, w.logs
 	if err := w.cmd.Start(); err != nil {
@@ -238,4 +251,23 @@ func (w *worker) kill(t *testing.T) {
 		t.Fatal(err)
 	}
 	<-w.exited
+}
+
+// metrics scrapes the worker.
+func (w *worker) metrics(s *system) string {
+	s.t.Helper()
+	addr := regexp.MustCompile(`"addr":"([^"]+)"`).FindStringSubmatch(w.logs.String())
+	if addr == nil {
+		s.t.Fatal("worker did not log its address")
+	}
+	res, err := http.Get("http://" + addr[1] + "/metrics")
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	body, err := io.ReadAll(res.Body)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	return string(body)
 }

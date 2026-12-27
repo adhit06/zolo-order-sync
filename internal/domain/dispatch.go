@@ -18,6 +18,18 @@ type Claim struct {
 	// LeaseToken changes on every claim. A worker that lost its lease holds an
 	// old token and can no longer write to the job.
 	LeaseToken string
+	// TraceContext is the W3C traceparent saved at enqueue.
+	TraceContext string
+	CreatedAt    time.Time
+}
+
+// Reaped is a job taken back from a worker whose lease expired.
+type Reaped struct {
+	OrderID      string
+	TenantID     string
+	Status       Status // pending, or dead if no attempts are left
+	Attempts     int
+	TraceContext string
 }
 
 var ErrLeaseLost = errors.New("lease lost: another claim owns this job")

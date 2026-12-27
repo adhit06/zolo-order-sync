@@ -18,8 +18,18 @@ type Pinger interface {
 	Ping(ctx context.Context) error
 }
 
-// NewRouter returns the API with all its routes.
-func NewRouter(sync usecase.Sync, db Pinger) *echo.Echo {
+// NewRouter returns the API with all its routes. metrics may be nil.
+func NewRouter(sync usecase.Sync, db Pinger, metrics http.Handler) *echo.Echo {
+	e := NewOpsRouter(db, metrics)
+	h := syncHandler{sync: sync}
+	// Request logging sits inside tracing, so its lines carry the trace id.
+	e.POST("/orders/:id/sync", h.enqueue, traced, requestLog)
+	e.GET("/orders/:id/sync", h.status, traced, requestLog)
+	return e
+}
+
+// NewOpsRouter serves only probes and metrics: all the worker needs.
+func NewOpsRouter(db Pinger, metrics http.Handler) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
@@ -27,34 +37,29 @@ func NewRouter(sync usecase.Sync, db Pinger) *echo.Echo {
 	e.Server.ReadHeaderTimeout = 5 * time.Second
 	e.Server.ReadTimeout = 10 * time.Second
 	e.Server.IdleTimeout = 60 * time.Second
-	e.Use(requestLog)
 	e.Use(middleware.Recover())
 	// Without a deadline, an exhausted pool would leave handlers waiting forever.
 	e.Use(middleware.ContextTimeout(5 * time.Second))
 	e.GET("/healthz", healthz)
 	e.GET("/readyz", readyz(db))
-
-	h := syncHandler{sync: sync}
-	e.POST("/orders/:id/sync", h.enqueue)
-	e.GET("/orders/:id/sync", h.status)
+	if metrics != nil {
+		e.GET("/metrics", echo.WrapHandler(metrics))
+	}
 	return e
 }
 
-// requestLog writes one line per request. Probes are skipped: they are noise.
+// requestLog writes one line per order request. Probes are not logged.
 func requestLog(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c echo.Context) error {
 		start := time.Now()
 		if err := next(c); err != nil {
 			c.Error(err) // writes the response, so the status below is final
 		}
-		path := c.Path() // the route, not the raw URL
-		if path != "/healthz" && path != "/readyz" {
-			slog.InfoContext(c.Request().Context(), "request",
-				"method", c.Request().Method,
-				"route", path,
-				"status", c.Response().Status,
-				"duration_ms", time.Since(start).Milliseconds())
-		}
+		slog.InfoContext(c.Request().Context(), "request",
+			"method", c.Request().Method,
+			"route", c.Path(), // the route, not the raw URL
+			"status", c.Response().Status,
+			"duration_ms", time.Since(start).Milliseconds())
 		return nil
 	}
 }

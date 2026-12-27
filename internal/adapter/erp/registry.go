@@ -2,7 +2,12 @@
 // tenant_*.go file that registers an Adapter.
 package erp
 
-import "order-sync/internal/domain"
+import (
+	"maps"
+	"slices"
+
+	"order-sync/internal/domain"
+)
 
 // Adapter turns an order into one tenant's ERP request.
 type Adapter interface {
@@ -15,3 +20,6 @@ type Adapter interface {
 var adapters = map[string]Adapter{}
 
 func register(tenantID string, a Adapter) { adapters[tenantID] = a }
+
+// Tenants lists the registered tenants.
+func Tenants() []string { return slices.Sorted(maps.Keys(adapters)) }

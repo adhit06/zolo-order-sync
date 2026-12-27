@@ -11,14 +11,16 @@ import (
 	"syscall"
 	"time"
 
+	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/platform/config"
+	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/usecase"
 )
 
 func main() {
-	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)).With("svc", "api"))
+	slog.SetDefault(telemetry.NewLogger(os.Stdout, "api"))
 	if err := run(); err != nil {
 		slog.Error("api stopped", "error", err)
 		os.Exit(1)
@@ -43,6 +45,12 @@ func run() error {
 	}
 	defer pool.Close() // runs after the server has drained
 
+	flush, err := telemetry.SetupTracing(ctx, "order-sync-api")
+	if err != nil {
+		return err
+	}
+	defer flushTraces(flush)
+
 	orders := postgres.Orders{Pool: pool}
 	if cfg.SeedOrders {
 		if err := orders.Seed(ctx); err != nil {
@@ -50,7 +58,9 @@ func run() error {
 		}
 	}
 
-	e := httpapi.NewRouter(usecase.Sync{Orders: orders, Jobs: postgres.Jobs{Pool: pool}}, pool)
+	metrics := telemetry.NewMetrics(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
+	sync := usecase.Sync{Orders: orders, Jobs: postgres.Jobs{Pool: pool}, Metrics: metrics}
+	e := httpapi.NewRouter(sync, pool, metrics.Handler())
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- e.Start(cfg.HTTPAddr) }()
@@ -69,4 +79,13 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return e.Shutdown(shutdownCtx)
+}
+
+// flushTraces exports the last spans. Losing them must not block shutdown.
+func flushTraces(flush func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if err := flush(ctx); err != nil {
+		slog.Warn("could not flush traces", "error", err)
+	}
 }

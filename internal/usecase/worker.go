@@ -115,12 +115,28 @@ func (w Worker) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			n, err := w.Queue.Reap(ctx)
+			reapCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+			reaped, err := w.Queue.Reap(reapCtx)
+			cancel()
 			if err != nil && ctx.Err() == nil {
 				slog.Error("reap failed", "error", err)
-			} else if n > 0 {
-				slog.Warn("reclaimed expired leases", "jobs", n)
+			}
+			for _, r := range reaped {
+				w.recordReaped(ctx, r)
 			}
 		}
 	}
+}
+
+// recordReaped puts the lost attempt on the order's trace: the worker that held
+// it may have died without exporting its own span.
+func (w Worker) recordReaped(ctx context.Context, r domain.Reaped) {
+	ctx, span := jobSpan(ctx, "lease expired", r.TraceContext, r.OrderID, r.TenantID, r.Attempts)
+	defer span.End()
+	if r.Status == domain.StatusDead {
+		orNop(w.Metrics).DeadLettered(r.TenantID)
+	} else {
+		orNop(w.Metrics).Retried(r.TenantID)
+	}
+	slog.WarnContext(ctx, "reclaimed expired lease", "order_id", r.OrderID, "tenant_id", r.TenantID, "next_status", r.Status)
 }

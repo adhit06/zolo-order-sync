@@ -36,3 +36,5 @@ CREATE TABLE sync_jobs (
 CREATE INDEX sync_jobs_claim_idx ON sync_jobs (run_after, id) WHERE status = 'pending';
 -- Reaper query: only rows that hold a lease.
 CREATE INDEX sync_jobs_lease_idx ON sync_jobs (lease_until) WHERE status = 'in_flight';
+-- Queue gauges and triage: everything that has not succeeded.
+CREATE INDEX sync_jobs_unfinished_idx ON sync_jobs (status, created_at) WHERE status <> 'succeeded';

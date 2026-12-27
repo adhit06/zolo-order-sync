@@ -41,7 +41,10 @@ type Worker struct {
 }
 
 // writeMargin is what a drain needs after the grace period to record results.
-const writeMargin = 5 * time.Second
+const (
+	writeMargin = 5 * time.Second
+	flushMargin = 3 * time.Second // exporting the last traces
+)
 
 func LoadWorker() (Worker, error) {
 	w := Worker{ERPBaseURL: os.Getenv("ERP_BASE_URL"), Concurrency: 4}
@@ -83,8 +86,8 @@ func LoadWorker() (Worker, error) {
 	if w.ERPTimeout+writeMargin >= w.Lease {
 		return Worker{}, errors.New("need ERP_TIMEOUT + 5s < LEASE")
 	}
-	if w.DrainGrace+writeMargin >= w.StopTimeout {
-		return Worker{}, errors.New("need DRAIN_GRACE + 5s < STOP_TIMEOUT")
+	if w.DrainGrace+writeMargin+flushMargin >= w.StopTimeout {
+		return Worker{}, errors.New("need DRAIN_GRACE + 8s < STOP_TIMEOUT")
 	}
 	return w, nil
 }

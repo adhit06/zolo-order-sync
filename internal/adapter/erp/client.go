@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"time"
 
+	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
+
 	"order-sync/internal/domain"
 )
 
@@ -24,6 +26,8 @@ type Client struct {
 func NewClient(baseURL string, timeout time.Duration) Client {
 	return Client{baseURL: baseURL, http: &http.Client{
 		Timeout: timeout,
+		// A span per ERP call, and the traceparent header towards the ERP.
+		Transport: otelhttp.NewTransport(http.DefaultTransport),
 		// A redirected POST can turn into a GET, which would look like success.
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}

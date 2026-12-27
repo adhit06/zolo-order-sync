@@ -1,0 +1,102 @@
+package telemetry
+
+import (
+	"context"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/collectors"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
+	"order-sync/internal/domain"
+)
+
+// Metrics implements usecase.Recorder and serves /metrics.
+type Metrics struct {
+	registry                                                       *prometheus.Registry
+	enqueued, dispatched, succeeded, failed, deadLettered, retries *prometheus.CounterVec
+	duration                                                       *prometheus.HistogramVec
+}
+
+// NewMetrics also exposes the queue gauges, read from the database on every
+// scrape. Every process reports the same values: aggregate them with max().
+//
+// Counters of the known tenants start at zero: a series that only appears with
+// its first event is invisible to rate(), so the first failure would not alert.
+func NewMetrics(stats func(context.Context) (domain.QueueStats, error), tenants []string) *Metrics {
+	registry := prometheus.NewRegistry()
+	counter := func(name, help string) *prometheus.CounterVec {
+		c := prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, []string{"tenant"})
+		registry.MustRegister(c)
+		return c
+	}
+	m := &Metrics{
+		registry:     registry,
+		enqueued:     counter("order_sync_jobs_enqueued_total", "Jobs created."),
+		dispatched:   counter("order_sync_jobs_dispatched_total", "Attempts to send a job to the ERP."),
+		succeeded:    counter("order_sync_jobs_succeeded_total", "Jobs the ERP accepted."),
+		failed:       counter("order_sync_jobs_failed_total", "Jobs failed permanently."),
+		deadLettered: counter("order_sync_jobs_dead_lettered_total", "Jobs that used up their attempts."),
+		retries:      counter("order_sync_job_retries_total", "Retries scheduled."),
+		duration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
+			Name:    "order_sync_duration_seconds",
+			Help:    "Time from enqueue to acceptance by the ERP.",
+			Buckets: []float64{.5, 1, 2, 5, 10, 30, 60, 120, 300, 900, 1800},
+		}, []string{"tenant"}),
+	}
+	registry.MustRegister(m.duration, queueCollector{stats}, collectors.NewGoCollector())
+	for _, tenant := range tenants {
+		for _, c := range []*prometheus.CounterVec{m.enqueued, m.dispatched, m.succeeded, m.failed, m.deadLettered, m.retries} {
+			c.WithLabelValues(tenant)
+		}
+		m.duration.WithLabelValues(tenant)
+	}
+	return m
+}
+
+func (m *Metrics) Handler() http.Handler {
+	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
+}
+
+func (m *Metrics) Enqueued(tenant string)     { m.enqueued.WithLabelValues(tenant).Inc() }
+func (m *Metrics) Dispatched(tenant string)   { m.dispatched.WithLabelValues(tenant).Inc() }
+func (m *Metrics) Failed(tenant string)       { m.failed.WithLabelValues(tenant).Inc() }
+func (m *Metrics) DeadLettered(tenant string) { m.deadLettered.WithLabelValues(tenant).Inc() }
+func (m *Metrics) Retried(tenant string)      { m.retries.WithLabelValues(tenant).Inc() }
+
+func (m *Metrics) Succeeded(tenant string, age time.Duration) {
+	m.succeeded.WithLabelValues(tenant).Inc()
+	m.duration.WithLabelValues(tenant).Observe(age.Seconds())
+}
+
+var (
+	depthDesc  = prometheus.NewDesc("order_sync_queue_jobs", "Unfinished jobs by status.", []string{"status"}, nil)
+	oldestDesc = prometheus.NewDesc("order_sync_oldest_pending_job_age_seconds", "Age of the oldest job still waiting or in flight.", nil, nil)
+)
+
+type queueCollector struct {
+	stats func(context.Context) (domain.QueueStats, error)
+}
+
+func (c queueCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- depthDesc
+	ch <- oldestDesc
+}
+
+// Collect reports nothing when the database is unreachable: a missing gauge is
+// honest, a zero would say the queue is empty.
+func (c queueCollector) Collect(ch chan<- prometheus.Metric) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	s, err := c.stats(ctx)
+	if err != nil {
+		slog.Warn("queue stats unavailable", "error", err)
+		return
+	}
+	for _, status := range []domain.Status{domain.StatusPending, domain.StatusInFlight, domain.StatusFailed, domain.StatusDead} {
+		ch <- prometheus.MustNewConstMetric(depthDesc, prometheus.GaugeValue, float64(s.Jobs[status]), string(status))
+	}
+	ch <- prometheus.MustNewConstMetric(oldestDesc, prometheus.GaugeValue, s.OldestAge.Seconds())
+}

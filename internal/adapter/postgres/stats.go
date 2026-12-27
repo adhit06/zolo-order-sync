@@ -1,0 +1,39 @@
+package postgres
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"order-sync/internal/domain"
+)
+
+// Stats counts unfinished jobs. It reads only the partial index on them, so it
+// stays cheap however many jobs have succeeded.
+func (q Queue) Stats(ctx context.Context) (domain.QueueStats, error) {
+	stats := domain.QueueStats{Jobs: map[domain.Status]int{}}
+	rows, err := q.Pool.Query(ctx, `
+		SELECT status, count(*), extract(epoch FROM now() - min(created_at))::float8
+		FROM sync_jobs WHERE status <> 'succeeded' GROUP BY status`)
+	if err != nil {
+		return stats, fmt.Errorf("queue stats: %w", err)
+	}
+	var (
+		status  domain.Status
+		count   int
+		seconds float64
+	)
+	_, err = pgx.ForEachRow(rows, []any{&status, &count, &seconds}, func() error {
+		stats.Jobs[status] = count
+		if status == domain.StatusPending || status == domain.StatusInFlight {
+			stats.OldestAge = max(stats.OldestAge, time.Duration(seconds*float64(time.Second)))
+		}
+		return nil
+	})
+	if err != nil {
+		return stats, fmt.Errorf("queue stats: %w", err)
+	}
+	return stats, nil
+}

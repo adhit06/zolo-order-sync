@@ -23,7 +23,7 @@ func (brokenDB) Enqueue(context.Context, domain.OrderRecord) (bool, error) { ret
 func (brokenDB) Ping(context.Context) error                                { return errors.New("pool exhausted") }
 
 func TestInternalErrorsAreHiddenAndReadinessFails(t *testing.T) {
-	router := httpapi.NewRouter(usecase.Sync{Jobs: brokenDB{}}, brokenDB{})
+	router := httpapi.NewRouter(usecase.Sync{Jobs: brokenDB{}}, brokenDB{}, nil)
 	call := func(method, path string) *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		router.ServeHTTP(rec, httptest.NewRequest(method, path, nil))
@@ -57,7 +57,7 @@ func (noJobs) Get(context.Context, string) (domain.Job, error) {
 }
 
 func TestInvalidOrderIsUnprocessable(t *testing.T) {
-	router := httpapi.NewRouter(usecase.Sync{Orders: badOrder{}, Jobs: noJobs{}}, brokenDB{})
+	router := httpapi.NewRouter(usecase.Sync{Orders: badOrder{}, Jobs: noJobs{}}, brokenDB{}, nil)
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/orders/x/sync", nil))
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "no items") {

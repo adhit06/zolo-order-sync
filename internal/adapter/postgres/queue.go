@@ -37,7 +37,8 @@ UPDATE sync_jobs j SET
 	updated_at  = now()
 FROM next
 WHERE j.id = next.id
-RETURNING j.id, j.order_id, j.tenant_id, j.payload, j.attempts, j.max_attempts, j.lease_token::text`
+RETURNING j.id, j.order_id, j.tenant_id, j.payload, j.attempts, j.max_attempts, j.lease_token::text,
+	COALESCE(j.trace_context, ''), j.created_at`
 
 func (q Queue) Claim(ctx context.Context, owner string, n int, lease time.Duration) ([]domain.Claim, error) {
 	rows, err := q.Pool.Query(ctx, claimSQL, n, lease.Seconds(), owner)
@@ -46,7 +47,7 @@ func (q Queue) Claim(ctx context.Context, owner string, n int, lease time.Durati
 	}
 	claims, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (domain.Claim, error) {
 		var c domain.Claim
-		err := row.Scan(&c.JobID, &c.OrderID, &c.TenantID, &c.Payload, &c.Attempts, &c.MaxAttempts, &c.LeaseToken)
+		err := row.Scan(&c.JobID, &c.OrderID, &c.TenantID, &c.Payload, &c.Attempts, &c.MaxAttempts, &c.LeaseToken, &c.TraceContext, &c.CreatedAt)
 		return c, err
 	})
 	if err != nil {
@@ -111,8 +112,8 @@ func (q Queue) Release(ctx context.Context, c domain.Claim) error {
 
 // Reap returns expired jobs to the queue. Without the max_attempts check, a
 // job that crashes its worker every time would loop forever.
-func (q Queue) Reap(ctx context.Context) (int, error) {
-	tag, err := q.Pool.Exec(ctx, `
+func (q Queue) Reap(ctx context.Context) ([]domain.Reaped, error) {
+	rows, err := q.Pool.Query(ctx, `
 		UPDATE sync_jobs SET
 			status = CASE WHEN attempts >= max_attempts THEN 'dead' ELSE 'pending' END,
 			run_after = now(),
@@ -120,9 +121,14 @@ func (q Queue) Reap(ctx context.Context) (int, error) {
 			error_detail = 'lease expired, owner ' || COALESCE(lease_owner, 'unknown'),
 			lease_token = NULL, lease_until = NULL, lease_owner = NULL,
 			updated_at = now()
-		WHERE status = 'in_flight' AND lease_until < now()`)
+		WHERE status = 'in_flight' AND lease_until < now()
+		RETURNING order_id, tenant_id, status, attempts, COALESCE(trace_context, '')`)
 	if err != nil {
-		return 0, fmt.Errorf("reap: %w", err)
+		return nil, fmt.Errorf("reap: %w", err)
 	}
-	return int(tag.RowsAffected()), nil
+	reaped, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Reaped])
+	if err != nil {
+		return nil, fmt.Errorf("reap: %w", err)
+	}
+	return reaped, nil
 }

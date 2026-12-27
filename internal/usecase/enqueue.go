@@ -3,14 +3,16 @@ package usecase
 import (
 	"context"
 	"errors"
+	"log/slog"
 
 	"order-sync/internal/domain"
 )
 
 // Sync handles the order taker's side: submit an order and watch it.
 type Sync struct {
-	Orders OrderRepo
-	Jobs   JobRepo
+	Orders  OrderRepo
+	Jobs    JobRepo
+	Metrics Recorder
 }
 
 // Enqueue queues the order. Calling it again returns the existing job
@@ -30,8 +32,13 @@ func (s Sync) Enqueue(ctx context.Context, orderID string) (domain.Job, error) {
 		return domain.Job{}, err
 	}
 	// Two requests can both reach this line. The repository settles the race.
-	if _, err := s.Jobs.Enqueue(ctx, order); err != nil {
+	created, err := s.Jobs.Enqueue(ctx, order)
+	if err != nil {
 		return domain.Job{}, err
+	}
+	if created {
+		orNop(s.Metrics).Enqueued(order.TenantID)
+		slog.InfoContext(ctx, "order enqueued", "order_id", orderID, "tenant_id", order.TenantID)
 	}
 	return s.Jobs.Get(ctx, orderID)
 }

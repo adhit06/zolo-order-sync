@@ -2,6 +2,7 @@ package e2e_test
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -158,8 +159,22 @@ func TestKilledWorkersJobIsPickedUp(t *testing.T) {
 	first.kill(t)
 	s.control("mode", `{"mode":"ok"}`) // only the first call was to be slow
 
-	s.startWorker()
+	second := s.startWorker()
 	s.waitStatus("killed", "succeeded")
+
+	// The dead worker exported nothing: the reaper's line and span are what is
+	// left of that attempt, and they belong to the order's trace.
+	var traceContext string
+	if err := s.pool.QueryRow(t.Context(), `SELECT trace_context FROM sync_jobs`).Scan(&traceContext); err != nil {
+		t.Fatal(err)
+	}
+	reclaimed := regexp.MustCompile(`.*"msg":"reclaimed expired lease".*`).FindString(second.logs.String())
+	if parts := strings.Split(traceContext, "-"); len(parts) != 4 || !strings.Contains(reclaimed, parts[1]) {
+		t.Errorf("reclaim not on the order's trace %q: %s", traceContext, reclaimed)
+	}
+	if want := `order_sync_job_retries_total{tenant="tenant_alpha"} 1`; !strings.Contains(second.metrics(s), want) {
+		t.Errorf("metrics lack %s", want)
+	}
 
 	got := s.requests("killed")
 	if len(got) != 2 || got[0].Outcome != "accepted" || got[1].Outcome != "deduplicated" {

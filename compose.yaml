@@ -25,6 +25,12 @@ services:
       timeout: 3s
       retries: 30
 
+  # Traces: http://127.0.0.1:16686
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0@sha256:3823829974ccfc2485d2e48b165579091f32295022ae80ca49704e2f4834116e
+    ports:
+      - "127.0.0.1:16686:16686"
+
   mock-erp:
     build: ./mock-erp
     environment:
@@ -35,9 +41,11 @@ services:
   api:
     <<: *app
     build: . # only here: two services building one tag can collide
+    pull_policy: build # or compose first tries to pull the local tag and reports an error
     environment:
       DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
       SEED_ORDERS: "true"
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "127.0.0.1:8080:8080"
     # Must exceed the 20s HTTP shutdown timeout.
@@ -49,6 +57,14 @@ services:
     environment:
       DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
       ERP_BASE_URL: http://mock-erp:8080
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
+    # Built by the api service: never try to pull it.
+    pull_policy: never
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/worker", "-healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
     # Must exceed the worker's drain grace period. The default 10s would not.
     stop_grace_period: 30s
     deploy:

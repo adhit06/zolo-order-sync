@@ -18,11 +18,13 @@ type Jobs struct{ Pool *pgxpool.Pool }
 // INSERT wins; the others wait for it to commit and then do nothing. A
 // check-then-insert in Go would let two requests both pass the check.
 func (j Jobs) Enqueue(ctx context.Context, o domain.OrderRecord) (bool, error) {
+	ctx, span := startSpan(ctx, "db enqueue job")
+	defer span.End()
 	tag, err := j.Pool.Exec(ctx, `
-		INSERT INTO sync_jobs (order_id, tenant_id, payload)
-		VALUES ($1, $2, $3)
+		INSERT INTO sync_jobs (order_id, tenant_id, payload, trace_context)
+		VALUES ($1, $2, $3, NULLIF($4, ''))
 		ON CONFLICT (order_id) DO NOTHING`,
-		o.ID, o.TenantID, o.Payload)
+		o.ID, o.TenantID, o.Payload, traceparent(ctx))
 	if err != nil {
 		return false, fmt.Errorf("enqueue: %w", err)
 	}
