@@ -26,6 +26,8 @@ func TestOneTraceFollowsTheOrder(t *testing.T) {
 	}
 	traceID := `"trace_id":"` + parts[1] + `"`
 
+	// The line is written just after the commit that waitStatus saw.
+	s.eventually("the success in the log", func() bool { return strings.Contains(w.logs.String(), `"msg":"order synced"`) })
 	lines := regexp.MustCompile(`.*"order_id":"traced".*`).FindAllString(w.logs.String(), -1)
 	if len(lines) < 3 {
 		t.Fatalf("expected failed attempts and a success in the log, got %d lines", len(lines))
@@ -60,6 +62,11 @@ func TestMetricsReportWhatHappened(t *testing.T) {
 		`order_sync_duration_seconds_count{tenant="tenant_alpha"} 1`,
 		`order_sync_queue_jobs{status="dead"} 1`,
 	}
+	// Counters are incremented just after the commit that waitStatus saw.
+	s.eventually("the outcome counters", func() bool {
+		got := w.metrics(s)
+		return strings.Contains(got, want[0]) && strings.Contains(got, want[2])
+	})
 	got := w.metrics(s)
 	for _, line := range want {
 		if !strings.Contains(got, line) {

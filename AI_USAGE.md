@@ -69,4 +69,8 @@ Notes are added per slice while working, not reconstructed at the end.
   fail (per-line SST, missing counters, a worker ingress rule added as its own resource, a second
   IAM statement). Fixed, and each check was then broken on purpose to see it turn red.
 - Known and not fixed: nothing on AWS scrapes /metrics or receives traces.
+- A further review before CI found: go.mod asked for a Go patch release with known standard
+  library vulnerabilities, two infra guardrails could be bypassed, and some tests could read logs
+  and counters before they were written. A new test also caught the model's first fix of the ERP
+  port pattern, which still read a numeric password as the port.
 

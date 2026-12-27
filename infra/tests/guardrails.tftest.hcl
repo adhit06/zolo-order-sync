@@ -56,7 +56,7 @@ run "worker_is_unreachable" {
     error_message = "the worker security group must have no ingress"
   }
   assert {
-    condition     = alltrue([for rule in values(local.ingress) : rule.to != "worker"])
+    condition     = alltrue([for rule in values(local.ingress_rules) : rule.to != "worker"])
     error_message = "no ingress rule may lead to the worker"
   }
   assert {
@@ -126,5 +126,33 @@ run "secrets_are_not_shared" {
     condition = alltrue([for c in [module.api.container, module.worker.container] :
     one([for e in c.environment : e.value if e.name == "DB_SECRET_ARN"]) == local.db_secret_arn])
     error_message = "without DB_SECRET_ARN a rotated password needs a redeploy"
+  }
+}
+
+# The worker's only way out to the ERP must be the port it will really dial.
+run "erp_port_from_an_explicit_port" {
+  command = plan
+  variables { erp_base_url = "https://erp.example.com:8443/api" }
+  assert {
+    condition     = local.erp_port == 8443
+    error_message = "explicit port ignored"
+  }
+}
+
+run "erp_port_ignores_a_numeric_password" {
+  command = plan
+  variables { erp_base_url = "https://user:1234@erp.example.com/api" }
+  assert {
+    condition     = local.erp_port == 443
+    error_message = "the password was taken for the port"
+  }
+}
+
+run "erp_port_ignores_colons_in_ipv6" {
+  command = plan
+  variables { erp_base_url = "http://[fd00::10]/api" }
+  assert {
+    condition     = local.erp_port == 80
+    error_message = "part of the address was taken for the port"
   }
 }

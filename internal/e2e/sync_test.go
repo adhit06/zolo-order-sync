@@ -168,6 +168,10 @@ func TestKilledWorkersJobIsPickedUp(t *testing.T) {
 	if err := s.pool.QueryRow(t.Context(), `SELECT trace_context FROM sync_jobs`).Scan(&traceContext); err != nil {
 		t.Fatal(err)
 	}
+	// The reaper counts before it logs, so this wait covers both.
+	s.eventually("the reclaim in the log", func() bool {
+		return strings.Contains(second.logs.String(), `"msg":"reclaimed expired lease"`)
+	})
 	reclaimed := regexp.MustCompile(`.*"msg":"reclaimed expired lease".*`).FindString(second.logs.String())
 	if parts := strings.Split(traceContext, "-"); len(parts) != 4 || !strings.Contains(reclaimed, parts[1]) {
 		t.Errorf("reclaim not on the order's trace %q: %s", traceContext, reclaimed)

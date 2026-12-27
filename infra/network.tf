@@ -29,7 +29,7 @@ resource "aws_security_group" "db" {
 # Every way in, in one list: the tests read it, and check-guardrails.sh refuses a
 # rule defined anywhere else.
 locals {
-  ingress = merge(
+  ingress_rules = merge(
     { for cidr in var.alb_allowed_cidrs : "alb_from_${cidr}" => { to = "alb", from = null, cidr = cidr, port = 443 } },
     {
       api_from_alb   = { to = "api", from = "alb", cidr = null, port = 8080 }
@@ -52,13 +52,14 @@ locals {
 
   # The worker's way out to the ERP follows the URL, so the two cannot disagree.
   erp_port = nonsensitive(try(
-    tonumber(regex("^https?://[^/]+:([0-9]+)", var.erp_base_url)[0]),
+    # Skips user:password@ and [IPv6], whose colons are not the port's.
+    tonumber(regex("^https?://(?:[^/@]*@)?(?:\\[[^\\]]*\\]|[^/:?#\\[]+):([0-9]+)(?:[/?#]|$)", var.erp_base_url)[0]),
     startswith(var.erp_base_url, "http://") ? 80 : 443,
   ))
 }
 
 resource "aws_vpc_security_group_ingress_rule" "this" {
-  for_each                     = local.ingress
+  for_each                     = local.ingress_rules
   security_group_id            = local.security_groups[each.value.to]
   referenced_security_group_id = each.value.from == null ? null : local.security_groups[each.value.from]
   cidr_ipv4                    = each.value.cidr

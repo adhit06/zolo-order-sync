@@ -14,9 +14,14 @@ count() {
 }
 
 [ "$(count '^resource "aws_vpc_security_group_ingress_rule"')" = 1 ] ||
-	fail "add ingress to local.ingress in network.tf, not as a new resource"
-[ "$(count 'aws_security_group_rule"|^[[:space:]]*ingress[[:space:]]*\{')" = 0 ] ||
-	fail "ingress must go through local.ingress in network.tf"
+	fail "add ingress to local.ingress_rules in network.tf, not as a new resource"
+[ "$(count 'aws_security_group_rule"')" = 0 ] ||
+	fail "ingress must go through local.ingress_rules in network.tf"
+# Inline ingress in any spelling: a block, a dynamic block or an argument. The
+# one allowed is the worker's empty list.
+[ "$(count '^[[:space:]]*(dynamic[[:space:]]+"ingress"|ingress[[:space:]]*[{=])')" = 1 ] &&
+	[ "$(count '^[[:space:]]*ingress[[:space:]]*=[[:space:]]*\[\]')" = 1 ] ||
+	fail "no inline ingress except the worker's empty list"
 [ "$(count '^resource "aws_iam_role_policy"')" = 2 ] ||
 	fail "permissions belong in the two policies of modules/service"
 [ "$(count 'policy_attachment"|managed_policy_arns|inline_policy')" = 0 ] ||
