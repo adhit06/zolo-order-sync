@@ -74,3 +74,8 @@ Notes are added per slice while working, not reconstructed at the end.
   and counters before they were written. A new test also caught the model's first fix of the ERP
   port pattern, which still read a numeric password as the port.
 
+## Slice 7: CI/CD
+- Claude Code wrote the GitHub Actions workflow: checks, one image build, scan, promotion by digest.
+- It found that required reviewers are not offered for private repositories on this plan, so the
+  production job does not run until the repository is public and a reviewer is configured.
+

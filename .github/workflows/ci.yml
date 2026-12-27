@@ -1,0 +1,138 @@
+# Checks, then one image build, then promotion of that exact digest.
+# Actions are pinned by commit: a tag can be moved, a commit cannot.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the older run. Runs on main are never
+# cancelled: one of them may be deploying.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod # the same patch release the image is built with
+      - name: gofmt
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - run: go run honnef.co/go/tools/cmd/staticcheck@v0.8.2 ./...
+      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: unit tests
+        run: go test ./...
+      - name: mock ERP tests
+        run: npm test
+        working-directory: mock-erp
+      - name: integration tests (real Postgres and mock ERP, race detector)
+        run: make test
+      - name: container logs
+        if: failure()
+        run: docker compose logs --tail=100
+
+  tofu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: opentofu/setup-opentofu@a1320f892987e89d278cc92dc5adc984fb93aca4 # v2.0.2
+        with:
+          tofu_version: "~1.13"
+          tofu_wrapper: false
+      - run: make tofu-check
+
+  image:
+    needs: [lint, test, tofu]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    env:
+      TAG: ghcr.io/${{ github.repository }}:${{ github.sha }}
+    outputs:
+      ref: ${{ steps.push.outputs.ref }} # repository@sha256:...
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: build once
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64 # what the ECS task definition asks for
+          load: true
+          tags: ${{ env.TAG }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: scan
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          image-ref: ${{ env.TAG }}
+          severity: CRITICAL
+          exit-code: "1"
+          version: v0.77.0
+      # From here on only for main: pull requests build and scan, never publish.
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        if: github.event_name == 'push'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: push the scanned image
+        id: push
+        if: github.event_name == 'push'
+        run: |
+          docker push "$TAG"
+          echo "ref=$(docker inspect --format '{{index .RepoDigests 0}}' "$TAG")" >> "$GITHUB_OUTPUT"
+
+  staging:
+    needs: image
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: staging
+    steps:
+      # Stubbed: there is no AWS account. The promotion itself is real.
+      - run: |
+          echo "would run: tofu -chdir=infra apply -var name=order-sync-staging -var image=$IMAGE"
+        env:
+          IMAGE: ${{ needs.image.outputs.ref }}
+
+  production:
+    needs: [image, staging]
+    # The approval is a required reviewer on the "production" environment, which
+    # GitHub offers to this plan on public repositories only. Both conditions
+    # keep this job from ever running without it: set the repository variable
+    # PRODUCTION_APPROVAL to "on" after adding the reviewer.
+    if: github.event_name == 'push' && github.event.repository.visibility == 'public' && vars.PRODUCTION_APPROVAL == 'on'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - run: |
+          echo "would run: tofu -chdir=infra apply -var name=order-sync-production -var image=$IMAGE"
+        env:
+          IMAGE: ${{ needs.image.outputs.ref }}
