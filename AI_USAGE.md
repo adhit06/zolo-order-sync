@@ -14,3 +14,12 @@ Notes are added per slice while working, not reconstructed at the end.
 - Verified later with podman: compose up from a clean copy (API, 2 workers), 12 mock ERP tests on Node 24.
 - Review pass fixed: API stop grace period, ports bound to localhost, HTTP server timeouts, request log, mock dedup docs and tests.
 - Restructured into a lean clean architecture (adapter, platform; domain and usecase arrive with slice 2).
+
+## Slice 2: API
+- Claude Code wrote domain, use cases, Postgres repositories, Echo handlers, seed data and tests.
+- Checked: go test -race against Postgres (20 concurrent inserts create one job), curl through
+  compose for 202, 404, 409, readiness 503 with the database stopped.
+- Not yet checked over HTTP: 422 (covered by unit tests on validation only).
+- A second review (separate agent) found: integration tests shared the live queue database, no
+  request deadline, payload tenant not checked against the row, unbounded startup wait, and no
+  database constraint tying status to the lease. Fixed before the worker.

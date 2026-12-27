@@ -1,0 +1,26 @@
+package domain
+
+import "time"
+
+type Status string
+
+const (
+	StatusPending   Status = "pending"
+	StatusInFlight  Status = "in_flight"
+	StatusSucceeded Status = "succeeded"
+	StatusFailed    Status = "failed" // bad data, retrying cannot help
+	StatusDead      Status = "dead"   // retry budget used up
+)
+
+// Job is the sync state of one order.
+type Job struct {
+	OrderID     string
+	TenantID    string
+	Status      Status
+	Attempts    int
+	MaxAttempts int
+	// LastError is shown to order takers. Whoever writes it must keep
+	// internals out; details go to error_detail and the logs.
+	LastError string
+	UpdatedAt time.Time
+}

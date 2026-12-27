@@ -29,12 +29,15 @@ services:
   mock-erp:
     build: ./mock-erp
     environment:
-      MOCK_DEDUP: "on"
+      MOCK_DEDUP: "${MOCK_DEDUP:-on}"
     ports:
       - "127.0.0.1:8081:8080"
 
   api:
     <<: *app
+    environment:
+      DATABASE_URL: postgres://app:app@postgres:5432/ordersync?sslmode=disable
+      SEED_ORDERS: "true"
     ports:
       - "127.0.0.1:8080:8080"
     # Must exceed the 20s HTTP shutdown timeout.

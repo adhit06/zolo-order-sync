@@ -14,6 +14,7 @@ import (
 	"order-sync/internal/adapter/httpapi"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/platform/config"
+	"order-sync/internal/usecase"
 )
 
 func main() {
@@ -36,7 +37,20 @@ func run() error {
 		return err
 	}
 
-	e := httpapi.NewRouter()
+	pool, err := postgres.NewPool(ctx, cfg.DatabaseURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close() // runs after the server has drained
+
+	orders := postgres.Orders{Pool: pool}
+	if cfg.SeedOrders {
+		if err := orders.Seed(ctx); err != nil {
+			return err
+		}
+	}
+
+	e := httpapi.NewRouter(usecase.Sync{Orders: orders, Jobs: postgres.Jobs{Pool: pool}}, pool)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- e.Start(cfg.HTTPAddr) }()

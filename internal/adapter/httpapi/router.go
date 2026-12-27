@@ -2,16 +2,24 @@
 package httpapi
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/labstack/echo/v4"
 	"github.com/labstack/echo/v4/middleware"
+
+	"order-sync/internal/usecase"
 )
 
+// Pinger reports whether a database connection can be obtained.
+type Pinger interface {
+	Ping(ctx context.Context) error
+}
+
 // NewRouter returns the API with all its routes.
-func NewRouter() *echo.Echo {
+func NewRouter(sync usecase.Sync, db Pinger) *echo.Echo {
 	e := echo.New()
 	e.HideBanner = true
 	e.HidePort = true
@@ -21,7 +29,14 @@ func NewRouter() *echo.Echo {
 	e.Server.IdleTimeout = 60 * time.Second
 	e.Use(requestLog)
 	e.Use(middleware.Recover())
+	// Without a deadline, an exhausted pool would leave handlers waiting forever.
+	e.Use(middleware.ContextTimeout(5 * time.Second))
 	e.GET("/healthz", healthz)
+	e.GET("/readyz", readyz(db))
+
+	h := syncHandler{sync: sync}
+	e.POST("/orders/:id/sync", h.enqueue)
+	e.GET("/orders/:id/sync", h.status)
 	return e
 }
 
@@ -44,6 +59,22 @@ func requestLog(next echo.HandlerFunc) echo.HandlerFunc {
 	}
 }
 
+// healthz is liveness: the process serves requests. It does not touch the
+// database, or a database outage would get every task killed and restarted.
 func healthz(c echo.Context) error {
 	return c.JSON(http.StatusOK, map[string]string{"status": "ok"})
+}
+
+// readyz is readiness: this task can do useful work now. Ping takes a
+// connection from the same pool the handlers use, so an exhausted pool fails.
+func readyz(db Pinger) echo.HandlerFunc {
+	return func(c echo.Context) error {
+		ctx, cancel := context.WithTimeout(c.Request().Context(), time.Second)
+		defer cancel()
+		if err := db.Ping(ctx); err != nil {
+			slog.WarnContext(ctx, "not ready", "error", err)
+			return c.JSON(http.StatusServiceUnavailable, map[string]string{"status": "unavailable"})
+		}
+		return c.JSON(http.StatusOK, map[string]string{"status": "ready"})
+	}
 }

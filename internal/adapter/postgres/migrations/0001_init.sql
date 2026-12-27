@@ -16,15 +16,20 @@ CREATE TABLE sync_jobs (
                     CHECK (status IN ('pending', 'in_flight', 'succeeded', 'failed', 'dead')),
     payload         JSONB NOT NULL,    -- snapshot taken at enqueue
     attempts        INT NOT NULL DEFAULT 0,
-    max_attempts    INT NOT NULL DEFAULT 5,
+    max_attempts    INT NOT NULL DEFAULT 10 CHECK (max_attempts > 0),
     run_after       TIMESTAMPTZ NOT NULL DEFAULT now(),
     lease_until     TIMESTAMPTZ,
     lease_token     UUID,              -- fencing token, new on every claim
     lease_owner     TEXT,
-    last_error      TEXT,
+    last_error      TEXT,              -- safe to show to order takers
+    error_detail    TEXT,              -- for operators only
+    erp_response    JSONB,             -- what the ERP answered on success
     trace_context   TEXT,              -- links worker spans to the API request
     created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+    updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CHECK (attempts <= max_attempts),
+    -- A lease exists exactly while a job is in flight. Fencing relies on it.
+    CHECK ((status = 'in_flight') = (lease_token IS NOT NULL AND lease_until IS NOT NULL))
 );
 
 -- Claim query: only pending rows, already in claim order.

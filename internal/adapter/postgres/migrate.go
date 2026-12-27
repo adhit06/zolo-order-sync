@@ -29,13 +29,17 @@ const noTxMarker = "-- no-transaction"
 func Migrate(ctx context.Context, databaseURL string) error {
 	// A dedicated connection, because the advisory lock belongs to the session.
 	// Closing it releases the lock, also if this process dies.
-	conn, err := pgx.Connect(ctx, databaseURL)
+	// Bounds connecting and waiting for the lock, not the migrations themselves:
+	// a process that cannot start must fail loudly.
+	startCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	conn, err := pgx.Connect(startCtx, databaseURL)
 	if err != nil {
 		return fmt.Errorf("connect: %w", err)
 	}
 	defer conn.Close(context.Background())
 
-	if err := lock(ctx, conn); err != nil {
+	if err := lock(startCtx, conn); err != nil {
 		return err
 	}
 
