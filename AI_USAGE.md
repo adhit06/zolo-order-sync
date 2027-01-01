@@ -89,3 +89,14 @@ Notes are added per slice while working, not reconstructed at the end.
 - A review of slices 1-8 by the same model, not an independent one, found: the backfill never ended
   while new orders kept arriving, the load test could time out on a slow runner, the worker migrated
   the schema before validating its settings, and CI never ran the full `docker compose up`. Fixed.
+
+## Clean-up before slice 9
+- Work moved to another laptop. Claude Code read the exercise and the repository again, then
+  reviewed the code against clean architecture and clean code. No behaviour was meant to change.
+- Found and fixed: the metrics recorder implements a use case port but lived in `platform`; it is
+  now an adapter. `Dispatch`, the worker loop, the ERP client and the worker's start-up were split
+  into smaller functions, and two misplaced comments were moved.
+- The model's first version of the start-up split imported Echo into `cmd/worker`, although Echo is
+  meant to stay inside `httpapi`. It was caught when reading the diff.
+- Left on purpose: use cases call the OpenTelemetry API (not its SDK), and the order types carry
+  JSON tags. Wrapping either would add a layer without a second implementation to justify it.
