@@ -25,7 +25,7 @@ run in CI.
 | 19:53:49 | 10:05 | The ERP books 41 orders in one second, the peak |
 | 19:55:42 | 11:58 | The backlog is gone |
 | 19:55:42 | | **`kill -9` on a worker that is sending an order** |
-| 19:56:12 | | Its lease expires, the other worker takes the order over and sends it again. The ERP recognises it |
+| 19:56:12 | | Its lease expires, a worker takes the order over and sends it again. The ERP recognises it |
 | 19:56:15 | | **Rolling restart.** The workers had 2 and 4 orders in flight, and finished them first |
 | 19:56:49 | | The dead order is replayed by the runbook, and booked within two seconds |
 | 20:02 | 18:13 | The fast alert is over. The slow one was still firing at 20:08 |

@@ -62,8 +62,8 @@ opsctl queue-stats              # MAYBE IN ERP, STATUS, REASON
 | The log's `error` | Cause | Do |
 |---|---|---|
 | `ERP answered 500`, `503`, `429` | The ERP is failing or overloaded | Tell the customer. Do not restart anything |
-| `connection refused`, `no such host`, `Client.Timeout` | Not reachable, or too slow | Same. Also check `ERP_BASE_URL` and the network |
-| `EOF`, `connection reset by peer`, `ERP answered 502`, `504` | It broke off while it had the order | Same. It may have booked some: these become "maybe", and a bulk replay leaves them out |
+| `connection refused`, `no such host`, `dial tcp` | Not reachable | Same. Also check `ERP_BASE_URL` and the network |
+| `Client.Timeout`, `EOF`, `connection reset by peer`, `ERP answered 502`, `504` | Too slow, or it broke off while it had the order | Same. It may have booked some: these become "maybe", and a bulk replay leaves them out |
 | `ERP answered 401`, `403`, `404` | Our credentials or address | Correct the setting, it restarts the workers |
 | `ERP answered 400`, `422`, jobs are `failed` | It rejects the orders | After a release: [roll back](#roll-back). Otherwise the order data is wrong |
 

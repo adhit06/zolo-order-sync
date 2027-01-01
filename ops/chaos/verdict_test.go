@@ -4,6 +4,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"order-sync/internal/domain"
 )
@@ -28,9 +29,11 @@ func TestVerdict(t *testing.T) {
 		"twice":                     {with(func(o *order) { o.Booked = 2 }), "booked 2 times"},
 		"sent again":                {with(func(o *order) { o.Repeated = 1 }), "sent again"},
 		"sent again after the kill": {result{orders: []order{{ID: "a", Status: domain.StatusSucceeded, Booked: 1, Repeated: 1}}, accepted: 1, killed: []string{"a"}}, ""},
-		"dead, not in the ERP":      {with(func(o *order) { o.Status, o.Booked = domain.StatusDead, 0 }), ""},
+		"rejected":                  {with(func(o *order) { o.Status, o.Booked = domain.StatusFailed, 0 }), "never rejects"},
+		"dead, short outage":        {with(func(o *order) { o.Status, o.Booked = domain.StatusDead, 0 }), "gave up"},
+		"dead, long outage":         {result{orders: []order{{ID: "a", Status: domain.StatusDead}}, accepted: 1, outage: 10 * time.Minute}, ""},
 		"dead, but in the ERP":      {with(func(o *order) { o.Status = domain.StatusDead }), "without a warning"},
-		"dead, with a warning":      {with(func(o *order) { o.Status, o.OutcomeUnknown = domain.StatusDead, true }), ""},
+		"dead, with a warning":      {result{orders: []order{{ID: "a", Status: domain.StatusDead, OutcomeUnknown: true, Booked: 1}}, accepted: 1, outage: 10 * time.Minute}, ""},
 	} {
 		err := errors.Join(tc.problems()...)
 		if (tc.want == "") != (err == nil) || err != nil && !strings.Contains(err.Error(), tc.want) {

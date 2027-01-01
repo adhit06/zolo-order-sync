@@ -173,3 +173,8 @@ late and no alert fires. Its runbook sent people to a log line that did not exis
 - The run found what three reviews had not: 13,816 calls to an ERP that was down. It also showed two
   wrong statements in the model's own runbook.
 - Checked that the check works: with the ERP's deduplication off, the same run has to fail, and does.
+
+## Fourth independent review, of slices 10-11 and the core again
+Nothing severe. The chaos check would have passed with orders that we gave up on, so a broken retry
+rule would have gone unnoticed in CI. `GAMEDAY.md` claimed that "the other worker" took over, which
+nobody had checked. Both are corrected.

@@ -109,6 +109,9 @@ func replayOne(ctx context.Context, ops usecase.Ops, orderID string, erpChecked 
 	}
 	slog.Info("order replayed", "order_id", orderID, "tenant_id", plan.Job.TenantID, "by", d.By, "erp_checked", erpChecked,
 		"trace_id", plan.Job.TraceID, "was", plan.Job.Status, "detail", plan.Job.ErrorDetail)
+	if plan.PayloadChanged {
+		fmt.Fprintln(out, "The order was changed since it was submitted: the new version is sent.")
+	}
 	fmt.Fprintf(out, "Order %s is queued again. Follow it with: opsctl inspect %s\n", orderID, orderID)
 	return nil
 }
@@ -129,13 +132,19 @@ func replayMany(ctx context.Context, ops usecase.Ops, f domain.ReplayFilter, d d
 	}
 	if !d.execute {
 		for _, p := range bulk.Plans {
-			fmt.Fprintf(out, "replay    %s  %s  %s\n", p.Job.OrderID, p.Job.Status, p.Job.LastError)
+			fmt.Fprintf(out, "replay    %s  %s  %s%s\n", p.Job.OrderID, p.Job.Status, p.Job.LastError,
+				map[bool]string{true: "  (order changed)"}[p.PayloadChanged])
 		}
 		fmt.Fprintf(out, "Dry run, nothing was changed. %d jobs would be sent again (at most %d at a time).\n", len(bulk.Plans), usecase.BulkLimit)
 		if len(bulk.Plans) > 0 {
 			fmt.Fprintf(out, "To do it, add: --seen %s --execute --by NAME\n", bulk.Seen())
 		}
 		return nil
+	}
+	for _, p := range bulk.Plans {
+		if p.PayloadChanged {
+			fmt.Fprintf(out, "order changed  %s  the new version is sent\n", p.Job.OrderID)
+		}
 	}
 	done, changed, err := ops.BulkReplay(ctx, bulk, d.Decision)
 	slog.Info("bulk replay", "by", d.By, "tenant", f.TenantID, "error_filter", f.Error, "replayed", done, "changed", changed)

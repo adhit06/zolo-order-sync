@@ -26,10 +26,11 @@ type result struct {
 	orders            []order
 	accepted, refused int
 	killed            []string // orders a killed worker was sending
+	outage            time.Duration
 }
 
 func (s *stack) collect(ctx context.Context, killed []string) (result, error) {
-	r := result{accepted: int(s.accepted.Load()), refused: int(s.refused.Load()), killed: killed}
+	r := result{accepted: int(s.accepted.Load()), refused: int(s.refused.Load()), killed: killed, outage: *outage}
 	rows, err := s.db.Query(ctx, `
 		SELECT order_id, status, erp_outcome_unknown, extract(epoch FROM updated_at - created_at)::float8
 		FROM sync_jobs WHERE starts_with(order_id, $1) ORDER BY id`, s.prefix)
@@ -70,6 +71,10 @@ func (s *stack) collect(ctx context.Context, killed []string) (result, error) {
 	return r, nil
 }
 
+// Up to here every order has attempts left when the ERP returns. In a longer
+// outage some may run out: they are dead, and wait for a replay.
+const noneGivesUp = 5 * time.Minute
+
 // problems is empty if every promise was kept.
 func (r result) problems() (problems []error) {
 	bad := func(format string, args ...any) { problems = append(problems, fmt.Errorf(format, args...)) }
@@ -90,6 +95,13 @@ func (r result) problems() (problems []error) {
 			bad("%s is lost: we say succeeded, the ERP does not have it", o.ID)
 		case o.Status != domain.StatusSucceeded && o.Booked > 0 && !o.OutcomeUnknown:
 			bad("%s is %s without a warning that the ERP has it", o.ID, o.Status)
+		}
+		// The mock has no reason to reject these orders.
+		if o.Status == domain.StatusFailed {
+			bad("%s failed, but the ERP never rejects one", o.ID)
+		}
+		if o.Status == domain.StatusDead && r.outage < noneGivesUp {
+			bad("%s: we gave up although the ERP was down for only %s", o.ID, r.outage)
 		}
 		if o.Booked > 1 {
 			bad("%s was booked %d times", o.ID, o.Booked)

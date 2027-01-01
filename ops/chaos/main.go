@@ -122,6 +122,10 @@ func (s *stack) breakThings(ctx context.Context, workers []string) ([]string, er
 	if err := s.setERP(ctx, "slow", slowERP); err != nil {
 		return nil, err
 	}
+	// Until every order that the ERP answered fast is out of the way.
+	if err := sleep(ctx, time.Second); err != nil {
+		return nil, err
+	}
 	killed, err := s.killBusyWorker(ctx)
 	if err != nil {
 		return nil, err
@@ -137,7 +141,7 @@ func (s *stack) breakThings(ctx context.Context, workers []string) ([]string, er
 	if err := s.finished(ctx, killed); err != nil {
 		return nil, err
 	}
-	say("   the other worker took its orders over, all are in the ERP")
+	say("   its orders were taken over and are in the ERP")
 
 	say("3. ROLLING RESTART, as a deploy does it")
 	for _, id := range workers {

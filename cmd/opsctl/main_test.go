@@ -236,3 +236,18 @@ func TestBulkReplay(t *testing.T) {
 		}
 	}
 }
+
+// The operator saw the order in a dry run. If it is another one by now, say so.
+func TestReplaySaysThatTheOrderChanged(t *testing.T) {
+	c := newConsole(t)
+	c.job("one", "dead", false)
+	c.job("many", "dead", false)
+	one, many := c.seen("replay", "one"), "" // before the change
+	if _, err := c.pool.Exec(t.Context(), `UPDATE orders SET payload = payload || '{"currency": "SGD"}'`); err != nil {
+		t.Fatal(err)
+	}
+	c.ok("changed since it was submitted", "replay", "one", "--seen", one, "--execute", "--by", "ana")
+	many = c.seen("replay", "--error", "answered 500")
+	c.ok("many  dead  the ERP is having problems  (order changed)", "replay", "--error", "answered 500")
+	c.ok("order changed  many", "replay", "--error", "answered 500", "--seen", many, "--execute", "--by", "ana")
+}
