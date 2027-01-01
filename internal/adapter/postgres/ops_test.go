@@ -14,6 +14,10 @@ import (
 	"order-sync/internal/usecase"
 )
 
+func by(name string, job domain.JobDetail) usecase.Decision {
+	return usecase.Decision{By: name, Seen: domain.SeenCode(job)}
+}
+
 // Which endings leave it open whether the ERP has the order.
 func TestUnknownOutcomesAreRemembered(t *testing.T) {
 	ctx := context.Background()
@@ -75,7 +79,7 @@ func TestConcurrentReplaysQueueTheJobOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := usecase.Ops{Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Ops{Pool: pool}}
-	plan, err := ops.PlanReplay(ctx, "todo_1", false)
+	plan, err := ops.PlanReplay(ctx, "todo_1", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,7 +88,7 @@ func TestConcurrentReplaysQueueTheJobOnce(t *testing.T) {
 	var won atomic.Int32
 	for range 10 {
 		wg.Go(func() {
-			switch err := ops.Replay(ctx, plan, "ana"); {
+			switch err := ops.Replay(ctx, plan, by("ana", plan.Job)); {
 			case err == nil:
 				won.Add(1)
 			case !errors.Is(err, domain.ErrJobChanged):
@@ -102,7 +106,7 @@ func TestConcurrentReplaysQueueTheJobOnce(t *testing.T) {
 	if _, err := pool.Exec(ctx, `UPDATE sync_jobs SET status = 'dead', updated_at = clock_timestamp()`); err != nil {
 		t.Fatal(err)
 	}
-	if err := ops.Replay(ctx, plan, "ben"); !errors.Is(err, domain.ErrJobChanged) {
+	if err := ops.Replay(ctx, plan, by("ben", plan.Job)); !errors.Is(err, domain.ErrJobChanged) {
 		t.Errorf("replay from an old view: %v", err)
 	}
 
@@ -130,11 +134,11 @@ func TestReplaySendsTheOrderAsItIsNow(t *testing.T) {
 		t.Fatal(err)
 	}
 	ops := usecase.Ops{Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Ops{Pool: pool}}
-	plan, err := ops.PlanReplay(ctx, "todo_1", false)
+	plan, err := ops.PlanReplay(ctx, "todo_1", "")
 	if err != nil || !plan.PayloadChanged {
 		t.Fatalf("changed = %v, %v", plan.PayloadChanged, err)
 	}
-	if err := ops.Replay(ctx, plan, "ana"); err != nil {
+	if err := ops.Replay(ctx, plan, by("ana", plan.Job)); err != nil {
 		t.Fatal(err)
 	}
 	plan.Job, err = ops.Jobs.Inspect(ctx, "todo_1")

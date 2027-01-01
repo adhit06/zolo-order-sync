@@ -48,6 +48,29 @@ variables {
   erp_base_url       = "https://erp.example.com"
 }
 
+# The release starts the migration task before the rest is applied. This is that
+# first, partial apply: what the task needs to pull its image and reach the
+# database must be in it. The list is the one in ops-first.targets.
+run "the_migration_task_has_its_network_first" {
+  command = plan
+  plan_options {
+    target = [
+      module.ops,
+      aws_vpc_security_group_ingress_rule.this,
+      aws_vpc_security_group_egress_rule.tasks_to_db,
+      aws_vpc_security_group_egress_rule.tasks_https,
+    ]
+  }
+  assert {
+    condition     = aws_vpc_security_group_ingress_rule.this["db_from_ops"].from_port == 5432
+    error_message = "the database must let the ops task in"
+  }
+  assert {
+    condition     = aws_vpc_security_group_egress_rule.tasks_to_db["ops"].to_port == 5432 && aws_vpc_security_group_egress_rule.tasks_https["ops"].to_port == 443
+    error_message = "the ops task must reach the database and the AWS APIs"
+  }
+}
+
 run "worker_is_unreachable" {
   command = apply
 

@@ -29,11 +29,11 @@ func TestReplayBooksADeadOrderOnce(t *testing.T) {
 	s.waitStatus("revived", "dead")
 	s.control("mode", `{"mode":"ok"}`)
 
-	plan, err := s.ops().PlanReplay(t.Context(), "revived", false)
+	plan, err := s.ops().PlanReplay(t.Context(), "revived", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ops().Replay(t.Context(), plan, "ana"); err != nil {
+	if err := s.ops().Replay(t.Context(), plan, usecase.Decision{By: "ana", Seen: domain.SeenCode(plan.Job)}); err != nil {
 		t.Fatal(err)
 	}
 	s.waitStatus("revived", "succeeded")
@@ -53,14 +53,14 @@ func TestReplayOfABookedOrderIsRefused(t *testing.T) {
 	s.startWorker()
 	s.waitStatus("late", "dead")
 
-	if _, err := s.ops().PlanReplay(t.Context(), "late", false); err != domain.ErrOutcomeUnknown {
+	if _, err := s.ops().PlanReplay(t.Context(), "late", ""); err != domain.ErrOutcomeUnknown {
 		t.Fatalf("replay: %v, want it refused", err)
 	}
 	job, err := s.ops().PlanMarkSynced(t.Context(), "late")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ops().MarkSynced(t.Context(), job, "ERP-1", "ana"); err != nil {
+	if err := s.ops().MarkSynced(t.Context(), job, "ERP-1", usecase.Decision{By: "ana", Seen: domain.SeenCode(job)}); err != nil {
 		t.Fatal(err)
 	}
 	if got := s.requests("late"); s.status("late") != "succeeded" || len(got) != 1 || got[0].Outcome != "accepted" {

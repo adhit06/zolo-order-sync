@@ -29,12 +29,14 @@ Read only:
 
 Change something. Without --execute these only say what they would do:
   replay <order_id>           send a dead or failed order again
-      --erp-checked           you looked in the ERP and the order is not there
+      --erp-checked           you looked in the ERP and the order is not there:
+                              needs --seen with the code from before you looked
   replay --tenant T --error E send many again, up to 100; either flag is enough
-      --expect N              the number of jobs the dry run reported
   mark-synced <order_id>      the order is in the ERP already: close the job
       --erp-reference R       its reference there
-  All three: --execute --by NAME
+  To do it, add: --execute --by NAME --seen CODE
+  inspect and every dry run print the code. It stands for the job as it was
+  then: if anything happens to the job in between, nothing is changed.
 
 Releases:
   migrate                     apply the schema changes, before the new release

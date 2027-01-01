@@ -3,12 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"order-sync/internal/testsupport"
+	"order-sync/internal/usecase"
 )
 
 // console runs commands against one database, as an operator would.
@@ -66,6 +68,16 @@ func (c console) state() string {
 	return s
 }
 
+// seen takes the code out of what a command printed.
+func (c console) seen(args ...string) string {
+	c.t.Helper()
+	m := regexp.MustCompile(`--seen ([0-9a-f]+)`).FindStringSubmatch(c.ok("--seen", args...))
+	if m == nil {
+		c.t.Fatal("no code printed")
+	}
+	return m[1]
+}
+
 func (c console) status(id string) string {
 	c.t.Helper()
 	var s string
@@ -87,22 +99,30 @@ func TestDryRunsAndRefusalsChangeNothing(t *testing.T) {
 
 	c.ok("dead", "queue-stats")
 	c.ok("Next: opsctl replay dead", "inspect", "dead")
-	c.ok("mark-synced maybe --erp-reference", "inspect", "maybe")
+	maybe, dead := c.seen("inspect", "maybe"), c.seen("replay", "dead")
+	c.ok("an attempt is under way", "inspect", "in_flight")
 	c.ok("Dry run", "replay", "dead")
-	c.ok("Dry run", "replay", "maybe", "--erp-checked")
-	c.ok("--expect 1 --execute", "replay", "--tenant", "tenant_alpha")
+	c.ok("Dry run", "replay", "maybe", "--erp-checked", "--seen", maybe)
+	c.ok("1 jobs would be sent", "replay", "--tenant", "tenant_alpha")
 	c.ok("Dry run", "mark-synced", "maybe", "--erp-reference", "ERP-1")
 
-	yes := []string{"--execute", "--by", "ana"}
+	yes := []string{"--execute", "--by", "ana", "--seen", "0123456789"} // a code of something else
 	for _, s := range []string{"pending", "in_flight", "succeeded"} {
 		c.refused("only dead and failed", append([]string{"replay", s, "--erp-checked"}, yes...)...)
 		c.refused("only dead and failed", append([]string{"mark-synced", s, "--erp-reference", "R"}, yes...)...)
 	}
 	c.refused("may already have", append([]string{"replay", "maybe"}, yes...)...)
 	c.refused("needs --by", "replay", "dead", "--execute")
-	c.refused("needs --expect", append([]string{"replay", "--tenant", "tenant_alpha"}, yes...)...)
-	c.refused("1 jobs match now, not 2", append([]string{"replay", "--tenant", "tenant_alpha", "--expect", "2"}, yes...)...)
-	c.refused("one order at a time", append([]string{"replay", "--tenant", "tenant_alpha", "--expect", "1", "--erp-checked"}, yes...)...)
+	c.refused("needs --seen", "replay", "dead", "--execute", "--by", "ana")
+	c.refused("needs --seen", "replay", "--tenant", "tenant_alpha", "--execute", "--by", "ana")
+	c.refused("needs --seen", "replay", "maybe", "--erp-checked")
+	c.refused("needs --seen", "mark-synced", "maybe", "--erp-reference", "R", "--execute", "--by", "ana")
+	c.refused("may already have", "replay", "maybe", "--seen", maybe, "--execute", "--by", "ana")
+	c.refused("changed in the meantime", append([]string{"replay", "dead"}, yes...)...)
+	c.refused("changed in the meantime", "replay", "maybe", "--erp-checked", "--seen", dead)
+	c.refused("changed in the meantime", append([]string{"replay", "--tenant", "tenant_alpha"}, yes...)...)
+	c.refused("changed in the meantime", append([]string{"mark-synced", "maybe", "--erp-reference", "R"}, yes...)...)
+	c.refused("one order at a time", append([]string{"replay", "--tenant", "tenant_alpha", "--erp-checked"}, yes...)...)
 	c.refused("either an order id", append([]string{"replay", "dead", "--tenant", "tenant_alpha"}, yes...)...)
 	c.refused("either an order id", append([]string{"replay"}, yes...)...)
 	c.refused("needs --erp-reference", append([]string{"mark-synced", "maybe"}, yes...)...)
@@ -121,20 +141,58 @@ func TestReplayAndMarkSynced(t *testing.T) {
 	c.job("maybe", "dead", true)
 	c.job("booked", "failed", true)
 
-	c.ok("queued again", "replay", "dead", "--execute", "--by", "ana")
-	c.ok("queued again", "replay", "--execute", "--by=ana", "--erp-checked", "maybe") // flags first
+	c.ok("queued again", "replay", "dead", "--execute", "--by", "ana", "--seen", c.seen("replay", "dead"))
+	c.ok("queued again", "replay", "--execute", "--by=ana", "--seen", c.seen("inspect", "maybe"), "--erp-checked", "maybe") // flags first
 	for _, id := range []string{"dead", "maybe"} {
 		if got := c.status(id); got != "pending 0 ana" {
 			t.Errorf("%s is %q", id, got)
 		}
 		c.ok("was: ERP answered 500", "inspect", id) // the old error is not lost
 	}
-	c.refused("only dead and failed", "replay", "dead", "--execute", "--by", "ben")
+	c.refused("only dead and failed", "replay", "dead", "--execute", "--by", "ben", "--seen", "0123456789")
 
-	c.ok("closed as ERP-9", "mark-synced", "booked", "--erp-reference", "ERP-9", "--execute", "--by", "ana")
+	c.ok("closed as ERP-9", "mark-synced", "booked", "--erp-reference", "ERP-9", "--execute", "--by", "ana", "--seen", c.seen("inspect", "booked"))
 	c.ok("ERP-9", "inspect", "booked")
 	if got := c.status("booked"); !strings.HasPrefix(got, "succeeded") {
 		t.Errorf("booked is %q", got)
+	}
+}
+
+// Ana looks in the ERP and does not find the order. Before she acts, Ben replays
+// it, the ERP books it without answering, and the job is dead again. It looks
+// the same as before, but a replay would now book the order twice.
+func TestALookInTheERPExpires(t *testing.T) {
+	c := newConsole(t)
+	c.job("maybe", "dead", true)
+	ana := c.seen("inspect", "maybe")
+	c.ok("queued again", "replay", "maybe", "--erp-checked", "--seen", c.seen("inspect", "maybe"), "--execute", "--by", "ben")
+	if _, err := c.pool.Exec(t.Context(), `UPDATE sync_jobs SET status = 'dead', erp_outcome_unknown = true, updated_at = clock_timestamp()`); err != nil {
+		t.Fatal(err)
+	}
+	c.refused("changed in the meantime", "replay", "maybe", "--erp-checked", "--seen", ana, "--execute", "--by", "ana")
+	c.refused("changed in the meantime", "mark-synced", "maybe", "--erp-reference", "R", "--seen", ana, "--execute", "--by", "ana")
+}
+
+// A round that fails again must not keep the other jobs from their turn.
+func TestBulkReplayReachesEveryJob(t *testing.T) {
+	c := newConsole(t)
+	testsupport.LoadJobs(t, c.pool, 0, usecase.BulkLimit+20)
+	if _, err := c.pool.Exec(t.Context(), `UPDATE sync_jobs SET status = 'dead', last_error = 'down', erp_outcome_unknown = false`); err != nil {
+		t.Fatal(err)
+	}
+	round := func(want string) {
+		t.Helper()
+		c.ok(want, "replay", "--error", "down", "--execute", "--by", "ana", "--seen", c.seen("replay", "--error", "down"))
+		if _, err := c.pool.Exec(t.Context(), `UPDATE sync_jobs SET status = 'dead', last_error = 'down', updated_at = clock_timestamp()
+			WHERE status = 'pending'`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	round("20 more jobs for a next round")
+	round("100 jobs are queued again")
+	var never int
+	if err := c.pool.QueryRow(t.Context(), `SELECT count(*) FROM sync_jobs WHERE replayed_at IS NULL`).Scan(&never); err != nil || never != 0 {
+		t.Errorf("%d jobs never got a turn, %v", never, err)
 	}
 }
 
@@ -150,13 +208,13 @@ func TestBulkReplay(t *testing.T) {
 	}
 
 	c.ok("0 jobs would be sent", "replay", "--error", "100%") // text, not a pattern
-	out := c.ok("--expect 3 --execute", "replay", "--error", "answered 500")
+	out := c.ok("3 jobs would be sent", "replay", "--error", "answered 500")
 	for _, want := range []string{"broken  the order itself is not valid", "1 jobs the ERP may already have"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run lacks %q:\n%s", want, out)
 		}
 	}
-	c.ok("3 jobs are queued again", "replay", "--error", "answered 500", "--expect", "3", "--execute", "--by", "ana")
+	c.ok("3 jobs are queued again", "replay", "--error", "answered 500", "--seen", c.seen("replay", "--error", "answered 500"), "--execute", "--by", "ana")
 	for id, want := range map[string]string{"dead_0": "pending 0 ana", "dead_2": "pending 0 ana", "maybe": "dead 3 -", "broken": "failed 3 -"} {
 		if got := c.status(id); got != want {
 			t.Errorf("%s is %q, want %q", id, got, want)

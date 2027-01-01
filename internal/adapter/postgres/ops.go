@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"order-sync/internal/domain"
+	"order-sync/internal/usecase"
 )
 
 // Ops is the operator's side of sync_jobs.
@@ -74,22 +75,24 @@ const replayable = `WHERE status IN ('dead', 'failed')
 	AND ($1 = '' OR tenant_id = $1)
 	AND ($2 = '' OR strpos(COALESCE(last_error, ''), $2) > 0 OR strpos(COALESCE(error_detail, ''), $2) > 0) `
 
-func (o Ops) FindReplayable(ctx context.Context, f domain.ReplayFilter, limit int) ([]domain.JobDetail, int, error) {
-	rows, err := o.Pool.Query(ctx, selectDetail+replayable+`AND NOT erp_outcome_unknown ORDER BY id LIMIT $3`,
+func (o Ops) FindReplayable(ctx context.Context, f domain.ReplayFilter, limit int) ([]domain.JobDetail, usecase.LeftOut, error) {
+	var left usecase.LeftOut
+	rows, err := o.Pool.Query(ctx, selectDetail+replayable+`AND NOT erp_outcome_unknown ORDER BY updated_at, id LIMIT $3`,
 		f.TenantID, f.Error, limit)
 	if err != nil {
-		return nil, 0, fmt.Errorf("find jobs: %w", err)
+		return nil, left, fmt.Errorf("find jobs: %w", err)
 	}
 	jobs, err := pgx.CollectRows(rows, scanDetail)
 	if err != nil {
-		return nil, 0, fmt.Errorf("find jobs: %w", err)
+		return nil, left, fmt.Errorf("find jobs: %w", err)
 	}
-	var unknown int
-	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM sync_jobs `+replayable+`AND erp_outcome_unknown`,
-		f.TenantID, f.Error).Scan(&unknown); err != nil {
-		return nil, 0, fmt.Errorf("find jobs: %w", err)
+	var known int
+	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE erp_outcome_unknown), count(*) FILTER (WHERE NOT erp_outcome_unknown)
+		FROM sync_jobs `+replayable, f.TenantID, f.Error).Scan(&left.Unknown, &known); err != nil {
+		return nil, left, fmt.Errorf("find jobs: %w", err)
 	}
-	return jobs, unknown, nil
+	left.OverLimit = max(0, known-len(jobs))
+	return jobs, left, nil
 }
 
 // decide updates a job only if it is still exactly as the operator saw it. Two

@@ -30,3 +30,7 @@ count() {
 	fail "permissions belong in the two policies of modules/service"
 [ "$(count 'policy_attachment"|managed_policy_arns|inline_policy')" = 0 ] ||
 	fail "no attached or managed policies: the tests cannot see what they grant"
+
+# A test cannot read the target file, so it repeats the list: keep them equal.
+[ "$(grep -v '^#' ops-first.targets)" = "$(sed -n '/target = \[/,/\]/p' tests/guardrails.tftest.hcl | sed '1d;$d;s/[ ,]//g')" ] ||
+	fail "ops-first.targets and its test list different targets"

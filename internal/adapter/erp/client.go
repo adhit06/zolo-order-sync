@@ -4,12 +4,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"net/http"
+	"net/http/httptrace"
+	"sync/atomic"
 	"time"
 
 	"go.opentelemetry.io/contrib/instrumentation/net/http/otelhttp"
@@ -52,9 +52,15 @@ func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Without a connection (refused, silent host, DNS, TLS) nothing was sent. Any
+	// later transport error says nothing about whether the ERP booked the order.
+	var connected atomic.Bool
+	req = req.WithContext(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { connected.Store(true) },
+	}))
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, &domain.DispatchError{Public: "the ERP could not be reached", Detail: err, OutcomeUnknown: !neverSent(err)}
+		return nil, &domain.DispatchError{Public: "the ERP could not be reached", Detail: err, OutcomeUnknown: connected.Load()}
 	}
 	defer res.Body.Close()
 	answer, readErr := io.ReadAll(io.LimitReader(res.Body, maxResponse))
@@ -70,13 +76,6 @@ func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
 		return nil, nil
 	}
 	return answer, nil
-}
-
-// neverSent reports whether the connection itself failed. Any other transport
-// error says nothing about whether the ERP booked the order.
-func neverSent(err error) bool {
-	var op *net.OpError
-	return errors.As(err, &op) && op.Op == "dial"
 }
 
 // newRequest maps the order to its tenant's request. Its errors mean that the
@@ -121,13 +120,17 @@ func rejection(code int, answer []byte) error {
 	case code < http.StatusBadRequest, code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusMethodNotAllowed:
 		return transient("the ERP is not accepting requests", detail)
-	// A proxy gave up on the ERP behind it, which may still have booked the order.
-	case code == http.StatusBadGateway, code == http.StatusGatewayTimeout:
-		return &domain.DispatchError{Public: "the ERP is having problems", Detail: detail, OutcomeUnknown: true}
-	// Any other error is the ERP's own word that it did not book the order.
-	case code == http.StatusRequestTimeout, code == http.StatusTooEarly,
-		code == http.StatusTooManyRequests, code >= 500:
+	// The ERP's own word that it did not book the order.
+	case code == http.StatusRequestTimeout, code == http.StatusTooEarly, code == http.StatusTooManyRequests,
+		code == http.StatusInternalServerError, code == http.StatusNotImplemented, code == http.StatusServiceUnavailable:
 		return transient("the ERP is having problems", detail)
+	// Mostly a proxy that gave up on the ERP behind it, which may still have
+	// booked the order.
+	case code >= 500:
+		return &domain.DispatchError{Public: "the ERP is having problems", Detail: detail, OutcomeUnknown: true}
+	// A conflict can mean that it has the order already.
+	case code == http.StatusConflict:
+		return &domain.DispatchError{Permanent: true, Public: "the ERP rejected the order", Detail: detail, OutcomeUnknown: true}
 	default:
 		return permanent("the ERP rejected the order", detail)
 	}

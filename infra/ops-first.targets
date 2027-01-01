@@ -1,0 +1,6 @@
+# What the migration task needs, applied before the rest of a release:
+#   tofu apply -target-file=ops-first.targets
+module.ops
+aws_vpc_security_group_ingress_rule.this
+aws_vpc_security_group_egress_rule.tasks_to_db
+aws_vpc_security_group_egress_rule.tasks_https

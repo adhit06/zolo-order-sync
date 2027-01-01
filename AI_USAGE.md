@@ -138,3 +138,14 @@ Notes are added per slice while working, not reconstructed at the end.
 - Cut: the MCP server.
 - The new claim query broke the migration load test, whose probe ran it before the migration. The
   model pushed before it had read that result; the probe now uses only the first schema.
+
+## Second independent review, of slices 1-9
+A fresh reviewer found no severe bug, three medium and four small ones, nearly all in the slice 9
+code the model had just called safe:
+- The check that a job had not changed covered the milliseconds inside one command, not the minutes
+  between the dry run and `--execute`. Two operators could still book an order twice. Commands now
+  carry a code of what the operator saw.
+- An ERP that did not answer at all was recorded as "may have the order", because the client's own
+  timeout hid the failed connection. Now the connection itself is observed.
+- The release would have started the migration task before its network rules existed.
+Each fix has a test, and each was broken on purpose to see that test fail.

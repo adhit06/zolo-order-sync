@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -164,6 +165,9 @@ func TestWhichFailuresLeaveTheOutcomeUnknown(t *testing.T) {
 		"503":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, false},
 		"400":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(400) }, false},
 		"502":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) }, true},
+		"501":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(501) }, false},
+		"524":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(524) }, true}, // Cloudflare gave up waiting
+		"409":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(409) }, true}, // it may have the order
 		"504":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(504) }, true},
 		"dropped":     {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
 		"late answer": {func(http.ResponseWriter, *http.Request) { time.Sleep(200 * time.Millisecond) }, true},
@@ -178,5 +182,15 @@ func TestWhichFailuresLeaveTheOutcomeUnknown(t *testing.T) {
 	closed.Close()
 	if send(closed.URL) {
 		t.Error("connection refused: nothing was sent")
+	}
+
+	// A host that takes the connection and then goes silent, before TLS is up.
+	silent, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer silent.Close()
+	if send("https://" + silent.Addr().String()) {
+		t.Error("no TLS connection: nothing was sent")
 	}
 }

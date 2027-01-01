@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,6 +77,16 @@ func (j JobDetail) CheckReplay(erpChecked bool) error {
 		return ErrOutcomeUnknown
 	}
 	return nil
+}
+
+// SeenCode identifies jobs as they were when an operator looked at them: it
+// changes with the jobs, and with any change to one of them.
+func SeenCode(jobs ...JobDetail) string {
+	h := sha256.New()
+	for _, j := range jobs {
+		fmt.Fprintf(h, "%q %d\n", j.OrderID, j.UpdatedAt.UnixMicro())
+	}
+	return hex.EncodeToString(h.Sum(nil))[:10]
 }
 
 // TraceIDOf takes the trace id out of a W3C traceparent.

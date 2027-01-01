@@ -93,7 +93,7 @@ func printJob(out io.Writer, j domain.JobDetail) error {
 	row("replayed", at(j.ReplayedAt))
 	row("replayed by", j.ReplayedBy)
 	if j.Status != domain.StatusSucceeded {
-		row("in the ERP", map[bool]string{true: "maybe: an attempt ended without an answer", false: "no"}[j.OutcomeUnknown])
+		row("in the ERP", inERP(j))
 	}
 	if err := w.Flush(); err != nil {
 		return err
@@ -103,16 +103,26 @@ func printJob(out io.Writer, j domain.JobDetail) error {
 	case err == nil:
 		fmt.Fprintf(out, "\nNext: opsctl replay %s\n", j.OrderID)
 	case errors.Is(err, domain.ErrOutcomeUnknown):
-		fmt.Fprint(out, lookInERP(j.OrderID))
+		fmt.Fprint(out, lookInERP(j))
 	}
 	return nil
 }
 
+func inERP(j domain.JobDetail) string {
+	switch {
+	case j.Status == domain.StatusInFlight:
+		return "maybe: an attempt is under way"
+	case j.OutcomeUnknown:
+		return "maybe: an attempt ended without a clear answer"
+	}
+	return "no"
+}
+
 // lookInERP says what to do when an attempt may have been booked.
-func lookInERP(orderID string) string {
+func lookInERP(j domain.JobDetail) string {
 	return fmt.Sprintf(`
 Next: look for order %[1]s in the ERP.
-  It is there:      opsctl mark-synced %[1]s --erp-reference <its reference>
-  It is not there:  opsctl replay %[1]s --erp-checked
-`, orderID)
+  It is there:      opsctl mark-synced %[1]s --seen %[2]s --erp-reference <its reference>
+  It is not there:  opsctl replay %[1]s --seen %[2]s --erp-checked
+`, j.OrderID, domain.SeenCode(j))
 }

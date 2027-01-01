@@ -135,7 +135,7 @@ jobs:
       # Stubbed: there is no AWS account. The promotion itself is real.
       - run: |
           echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
-          echo "would run: tofu -chdir=infra apply -target=module.ops -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
+          echo "would run: tofu -chdir=infra apply -target-file=ops-first.targets -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
           echo "would run: aws ecs run-task order-sync-staging-ops migrate, and wait for it to succeed"
           echo "would run: tofu -chdir=infra apply -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
           echo "would then run once: aws ecs run-task ... backfill-erp-reference"
@@ -157,7 +157,7 @@ jobs:
     steps:
       - run: |
           echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
-          echo "would run: tofu -chdir=infra apply -target=module.ops -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
+          echo "would run: tofu -chdir=infra apply -target-file=ops-first.targets -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
           echo "would run: aws ecs run-task order-sync-production-ops migrate, and wait for it to succeed"
           echo "would run: tofu -chdir=infra apply -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
           echo "would then run once: aws ecs run-task ... backfill-erp-reference"

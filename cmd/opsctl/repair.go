@@ -16,17 +16,21 @@ import (
 // decision holds the flags every changing command needs before it acts.
 type decision struct {
 	execute bool
-	by      string
+	usecase.Decision
 }
 
 func (d *decision) register(fs *flag.FlagSet) {
 	fs.BoolVar(&d.execute, "execute", false, "")
-	fs.StringVar(&d.by, "by", "", "")
+	fs.StringVar(&d.By, "by", "", "")
+	fs.StringVar(&d.Seen, "seen", "", "")
 }
 
 func (d *decision) check() error {
-	if d.execute && d.by == "" {
+	switch {
+	case d.execute && d.By == "":
 		return errors.New("--execute needs --by NAME: the job keeps who decided this")
+	case d.execute && d.Seen == "":
+		return errors.New("--execute needs --seen CODE, which the dry run prints")
 	}
 	return nil
 }
@@ -48,7 +52,6 @@ func replay(ctx context.Context, args []string, out io.Writer) error {
 	fs.StringVar(&filter.TenantID, "tenant", "", "")
 	fs.StringVar(&filter.Error, "error", "", "")
 	erpChecked := fs.Bool("erp-checked", false, "")
-	expect := fs.Int("expect", -1, "")
 	ids, err := parse(fs, args, 0, 1)
 	if err != nil {
 		return err
@@ -62,10 +65,8 @@ func replay(ctx context.Context, args []string, out io.Writer) error {
 		return errors.New("give either an order id, or --tenant and/or --error")
 	case bulk && *erpChecked:
 		return errors.New("--erp-checked is for one order at a time")
-	case !bulk && *expect != -1:
-		return errors.New("--expect is for a bulk replay")
-	case bulk && d.execute && *expect < 0:
-		return errors.New("a bulk replay needs --expect N, the number the dry run reported")
+	case *erpChecked && d.Seen == "":
+		return errors.New("--erp-checked needs --seen CODE, which inspect printed before you looked in the ERP")
 	}
 
 	pool, err := connect(ctx, d.pool())
@@ -74,15 +75,19 @@ func replay(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer pool.Close()
 	if bulk {
-		return replayMany(ctx, newOps(pool), filter, d, *expect, out)
+		return replayMany(ctx, newOps(pool), filter, d, out)
 	}
 	return replayOne(ctx, newOps(pool), ids[0], *erpChecked, d, out)
 }
 
 func replayOne(ctx context.Context, ops usecase.Ops, orderID string, erpChecked bool, d decision, out io.Writer) error {
-	plan, err := ops.PlanReplay(ctx, orderID, erpChecked)
+	var checked string
+	if erpChecked {
+		checked = d.Seen
+	}
+	plan, err := ops.PlanReplay(ctx, orderID, checked)
 	if errors.Is(err, domain.ErrOutcomeUnknown) {
-		fmt.Fprint(out, lookInERP(orderID))
+		fmt.Fprintf(out, "See the job, and what to do next: opsctl inspect %s\n", orderID)
 	}
 	if err != nil {
 		return err
@@ -95,19 +100,20 @@ func replayOne(ctx context.Context, ops usecase.Ops, orderID string, erpChecked 
 		} else if plan.Job.Status == domain.StatusFailed {
 			fmt.Fprintln(out, "The order was not changed since it was rejected: expect the same answer.")
 		}
-		fmt.Fprintf(out, "To do it, add: --execute --by NAME\n")
+		fmt.Fprintf(out, "To do it: opsctl replay %s%s --seen %s --execute --by NAME\n", orderID,
+			map[bool]string{true: " --erp-checked"}[erpChecked], domain.SeenCode(plan.Job))
 		return nil
 	}
-	if err := ops.Replay(ctx, plan, d.by); err != nil {
+	if err := ops.Replay(ctx, plan, d.Decision); err != nil {
 		return err
 	}
-	slog.Info("order replayed", "order_id", orderID, "tenant_id", plan.Job.TenantID, "by", d.by, "erp_checked", erpChecked,
+	slog.Info("order replayed", "order_id", orderID, "tenant_id", plan.Job.TenantID, "by", d.By, "erp_checked", erpChecked,
 		"trace_id", plan.Job.TraceID, "was", plan.Job.Status, "detail", plan.Job.ErrorDetail)
 	fmt.Fprintf(out, "Order %s is queued again. Follow it with: opsctl inspect %s\n", orderID, orderID)
 	return nil
 }
 
-func replayMany(ctx context.Context, ops usecase.Ops, f domain.ReplayFilter, d decision, expect int, out io.Writer) error {
+func replayMany(ctx context.Context, ops usecase.Ops, f domain.ReplayFilter, d decision, out io.Writer) error {
 	bulk, err := ops.PlanBulkReplay(ctx, f)
 	if err != nil {
 		return err
@@ -118,18 +124,21 @@ func replayMany(ctx context.Context, ops usecase.Ops, f domain.ReplayFilter, d d
 	if bulk.Unknown > 0 {
 		fmt.Fprintf(out, "left out  %d jobs the ERP may already have: inspect them one by one\n", bulk.Unknown)
 	}
+	if bulk.OverLimit > 0 {
+		fmt.Fprintf(out, "left out  %d more jobs for a next round\n", bulk.OverLimit)
+	}
 	if !d.execute {
 		for _, p := range bulk.Plans {
 			fmt.Fprintf(out, "replay    %s  %s  %s\n", p.Job.OrderID, p.Job.Status, p.Job.LastError)
 		}
 		fmt.Fprintf(out, "Dry run, nothing was changed. %d jobs would be sent again (at most %d at a time).\n", len(bulk.Plans), usecase.BulkLimit)
 		if len(bulk.Plans) > 0 {
-			fmt.Fprintf(out, "To do it, add: --expect %d --execute --by NAME\n", len(bulk.Plans))
+			fmt.Fprintf(out, "To do it, add: --seen %s --execute --by NAME\n", bulk.Seen())
 		}
 		return nil
 	}
-	done, changed, err := ops.BulkReplay(ctx, bulk, d.by, expect)
-	slog.Info("bulk replay", "by", d.by, "tenant", f.TenantID, "error_filter", f.Error, "replayed", done, "changed", changed)
+	done, changed, err := ops.BulkReplay(ctx, bulk, d.Decision)
+	slog.Info("bulk replay", "by", d.By, "tenant", f.TenantID, "error_filter", f.Error, "replayed", done, "changed", changed)
 	fmt.Fprintf(out, "%d jobs are queued again.\n", done)
 	for _, id := range changed {
 		fmt.Fprintf(out, "left out  %s  %s\n", id, domain.ErrJobChanged)
@@ -164,13 +173,13 @@ func markSynced(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if !d.execute {
 		fmt.Fprintf(out, "Dry run, nothing was changed. Order %s would be closed as %s, and never be sent.\n", job.OrderID, *reference)
-		fmt.Fprintln(out, "To do it, add: --execute --by NAME")
+		fmt.Fprintf(out, "To do it, add: --seen %s --execute --by NAME\n", domain.SeenCode(job))
 		return nil
 	}
-	if err := ops.MarkSynced(ctx, job, *reference, d.by); err != nil {
+	if err := ops.MarkSynced(ctx, job, *reference, d.Decision); err != nil {
 		return err
 	}
-	slog.Info("order marked as synced", "order_id", job.OrderID, "tenant_id", job.TenantID, "by", d.by, "erp_reference", *reference, "trace_id", job.TraceID)
+	slog.Info("order marked as synced", "order_id", job.OrderID, "tenant_id", job.TenantID, "by", d.By, "erp_reference", *reference, "trace_id", job.TraceID)
 	fmt.Fprintf(out, "Order %s is closed as %s.\n", job.OrderID, *reference)
 	return nil
 }
