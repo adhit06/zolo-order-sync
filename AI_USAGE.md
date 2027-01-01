@@ -100,3 +100,13 @@ Notes are added per slice while working, not reconstructed at the end.
   meant to stay inside `httpapi`. It was caught when reading the diff.
 - Left on purpose: use cases call the OpenTelemetry API (not its SDK), and the order types carry
   JSON tags. Wrapping either would add a layer without a second implementation to justify it.
+
+## Audit of slices 1-8
+- Claude Code audited its own earlier work, so this was not an independent review.
+- Found by simulation: the retry budget of 20 attempts did not outlast a ten minute ERP outage for
+  about 6% of the first jobs to fail. It is now 25, with a test that was red at 20.
+- CI started compose with `--build`, which a reviewer running `docker compose up` would not.
+- Checked without Docker, on a temporary Postgres 17 and the mock ERP: the whole test suite,
+  migrate-under-load and tofu-check. Four guarantees were broken on purpose after the clean-up (no
+  drain, no dead-letter, a retried 400, leaked worker slots) and a test went red for each.
+- The plan that listed the slices was lost; `docs/SLICES.md` restores it, with 9-13 newly drawn up.
