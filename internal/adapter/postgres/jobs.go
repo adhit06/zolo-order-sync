@@ -21,10 +21,10 @@ func (j Jobs) Enqueue(ctx context.Context, o domain.OrderRecord) (bool, error) {
 	ctx, span := startSpan(ctx, "db enqueue job")
 	defer span.End()
 	tag, err := j.Pool.Exec(ctx, `
-		INSERT INTO sync_jobs (order_id, tenant_id, payload, trace_context)
-		VALUES ($1, $2, $3, NULLIF($4, ''))
+		INSERT INTO sync_jobs (order_id, tenant_id, payload, trace_context, max_attempts)
+		VALUES ($1, $2, $3, NULLIF($4, ''), $5)
 		ON CONFLICT (order_id) DO NOTHING`,
-		o.ID, o.TenantID, o.Payload, traceparent(ctx))
+		o.ID, o.TenantID, o.Payload, traceparent(ctx), domain.MaxAttempts)
 	if err != nil {
 		return false, fmt.Errorf("enqueue: %w", err)
 	}

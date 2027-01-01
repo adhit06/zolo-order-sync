@@ -22,6 +22,7 @@ import (
 	"order-sync/internal/adapter/metrics"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/adapter/secrets"
+	"order-sync/internal/domain"
 	"order-sync/internal/platform/config"
 	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/usecase"
@@ -130,8 +131,8 @@ func newWorker(cfg config.Worker, queue usecase.Queue, recorder usecase.Recorder
 		Dispatcher: usecase.Dispatcher{
 			Queue:     queue,
 			ERP:       erp.NewClient(cfg.ERPBaseURL, cfg.ERPTimeout, cfg.Concurrency),
-			BaseDelay: time.Second,
-			MaxDelay:  2 * time.Minute,
+			BaseDelay: domain.RetryBase,
+			MaxDelay:  domain.RetryMax,
 			Metrics:   recorder,
 		},
 		Owner:       fmt.Sprintf("%s/%d", host, os.Getpid()),

@@ -34,3 +34,22 @@ func TestBackoffHasJitter(t *testing.T) {
 		t.Errorf("only %d distinct delays in 100", len(seen))
 	}
 }
+
+// Jobs that first fail as a ten minute outage begins must still have attempts
+// left when it ends. Jitter makes this a matter of chance, so count the losers.
+func TestRetryBudgetOutlastsATenMinuteOutage(t *testing.T) {
+	const jobs, outage = 10_000, 10 * time.Minute
+	dead := 0
+	for range jobs {
+		var waited time.Duration
+		for attempt := 1; attempt < MaxAttempts; attempt++ {
+			waited += Backoff(attempt, RetryBase, RetryMax)
+		}
+		if waited < outage {
+			dead++
+		}
+	}
+	if dead > jobs/200 {
+		t.Errorf("%d of %d jobs would be dead before the ERP is back, want at most 0.5%%", dead, jobs)
+	}
+}
