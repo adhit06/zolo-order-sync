@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -250,4 +251,43 @@ func TestReplaySaysThatTheOrderChanged(t *testing.T) {
 	many = c.seen("replay", "--error", "answered 500")
 	c.ok("many  dead  the ERP is having problems  (order changed)", "replay", "--error", "answered 500")
 	c.ok("order changed  many", "replay", "--error", "answered 500", "--seen", many, "--execute", "--by", "ana")
+}
+
+// A session that holds a lock on the queue, and the one that waits for it.
+func TestBlockersNamesWhoHoldsTheLock(t *testing.T) {
+	c := newConsole(t)
+	c.ok("No transaction has been open", "blockers")
+	c.job("one", "dead", false)
+	ctx := t.Context()
+	holder, err := c.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := holder.Exec(ctx, `LOCK TABLE sync_jobs`); err != nil {
+		t.Fatal(err)
+	}
+	waiting := make(chan error, 1)
+	go func() {
+		_, err := c.pool.Exec(ctx, `UPDATE sync_jobs SET updated_at = now()`)
+		waiting <- err
+	}()
+	var out string
+	for range 50 {
+		if out = c.ok("LOCK TABLE sync_jobs", "blockers", "--min", "0s"); strings.Contains(out, "UPDATE sync_jobs") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	holderPID := fmt.Sprint(holder.Conn().PgConn().PID())
+	row := regexp.MustCompile(`(?m)^\d+ +\S+ +` + holderPID + ` .*UPDATE sync_jobs`)
+	if !row.MatchString(out) {
+		t.Errorf("no row says that the update waits for %s:\n%s", holderPID, out)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-waiting; err != nil {
+		t.Fatal(err)
+	}
 }

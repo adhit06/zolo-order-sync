@@ -31,6 +31,11 @@ const (
 	lockPause    = time.Second
 )
 
+// Without this, Postgres finishes the statement of a client that was killed
+// before it notices, and keeps the migration lock for as long as an index build
+// takes.
+const clientCheckInterval = "2s"
+
 // noTxMarker on the first line runs a file outside a transaction, which
 // CREATE INDEX CONCURRENTLY requires. Such a file must hold ONE statement:
 // Postgres wraps a multi-statement query in an implicit transaction.
@@ -89,6 +94,7 @@ func connect(ctx context.Context, databaseURL string, password PasswordFunc) (*p
 	if err := password.apply(ctx, cfg); err != nil {
 		return nil, fmt.Errorf("database password: %w", err)
 	}
+	cfg.RuntimeParams["client_connection_check_interval"] = clientCheckInterval
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
 		return nil, fmt.Errorf("connect: %w", err)

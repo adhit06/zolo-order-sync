@@ -56,6 +56,13 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     ports:
       - "127.0.0.1:8080:8080"
+    # So that "up --wait" waits for it. The command asks /healthz on the same port.
+    healthcheck: &alive
+      test: ["CMD", "/usr/local/bin/worker", "-healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 150s # may wait for the migrations of another process
     # Must exceed the 20s HTTP shutdown timeout.
     stop_grace_period: 30s
 
@@ -76,11 +83,7 @@ services:
       OTEL_EXPORTER_OTLP_ENDPOINT: http://jaeger:4318
     # Built by the api service: never try to pull it.
     pull_policy: never
-    healthcheck:
-      test: ["CMD", "/usr/local/bin/worker", "-healthcheck"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
+    healthcheck: *alive
     # Must exceed the worker's drain grace period. The default 10s would not.
     stop_grace_period: 30s
     deploy:

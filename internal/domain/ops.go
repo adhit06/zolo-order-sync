@@ -50,6 +50,15 @@ type QueueOverview struct {
 	Failures      []FailureGroup
 }
 
+// Session is a database connection that is in a transaction.
+type Session struct {
+	PID      int
+	OpenFor  time.Duration
+	WaitsFor []int // the sessions that hold a lock it needs
+	State    string
+	Query    string // the current or the last one
+}
+
 var (
 	// ErrJobChanged means somebody or something else got there first.
 	ErrJobChanged     = errors.New("the job changed in the meantime, look at it again")

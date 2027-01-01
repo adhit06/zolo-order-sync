@@ -6,7 +6,7 @@ CREATE TABLE orders (
     payload      JSONB NOT NULL
 );
 
--- The queue, the idempotency record and the audit trail.
+-- The queue and the idempotency record, with the state and the last error.
 CREATE TABLE sync_jobs (
     id              BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     -- UNIQUE is where idempotency is enforced: one job per order, ever.

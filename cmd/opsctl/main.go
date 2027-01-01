@@ -26,6 +26,8 @@ const usage = `opsctl looks at the sync queue and repairs it.
 Read only:
   queue-stats                 the queue at a glance, and why jobs failed
   inspect <order_id>          everything about one job
+  blockers                    who holds up the database: locks, old transactions
+      --min 10s               how long a transaction must have been open
 
 Change something. Without --execute these only say what they would do:
   replay <order_id>           send a dead or failed order again
@@ -67,6 +69,8 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 		return queueStats(ctx, args, out)
 	case "inspect":
 		return inspect(ctx, args, out)
+	case "blockers":
+		return blockers(ctx, args, out)
 	case "replay":
 		return replay(ctx, args, out)
 	case "mark-synced":

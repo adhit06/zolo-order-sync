@@ -1,5 +1,5 @@
 terraform {
-  required_version = ">= 1.8" # mock_provider in tests
+  required_version = ">= 1.10" # -target-file, for the first step of a release
 
   required_providers {
     aws = {

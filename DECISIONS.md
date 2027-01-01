@@ -132,8 +132,8 @@ never become healthy.
 
 ## Health checks
 
-- **`/healthz`: is the process alive?** It does not touch the database. ECS and compose use it for the
-  worker. If it asked the database, a database outage would restart every worker and help nobody.
+- **`/healthz`: is the process alive?** It does not touch the database. ECS uses it for the worker,
+  compose for both. If it asked the database, a database outage would restart every worker and help nobody.
 - **`/readyz`: can it do useful work now?** It takes a connection from the pool that requests use, and
   gives up after one second. An exhausted pool therefore fails it. The load balancer uses it for the API.
 
@@ -200,7 +200,8 @@ also needs a user for migrations only, and services that no longer migrate when 
 **Two processes at the same time.** Every process migrates when it starts. One gets a Postgres advisory
 lock, the others wait and then find nothing to do. They ask for the lock repeatedly instead of blocking:
 a blocked query would hold a snapshot, `CREATE INDEX CONCURRENTLY` waits for old snapshots, and the two
-would wait for each other. If the process dies, its lock goes with its connection.
+would wait for each other. If the process dies, its lock goes with its connection. Postgres is told to
+look every 2 seconds whether the client is still there, or it would finish a long index build first.
 
 On AWS the release runs `opsctl migrate` as a task of its own first. A long index build would otherwise
 be killed when the new tasks do not become healthy in time.
@@ -231,9 +232,15 @@ seconds with 2,892 jobs still waiting. Meanwhile a probe claimed one row at a ti
 worker: the slowest of 114 took 3 ms. Samples every 50 ms saw no session waiting for a lock. The backfill
 filled 100,397 rows in 2.6 seconds.
 
-It is not always that smooth. In a later run the migrations took 2.0 seconds, one session was seen
-waiting for a lock, and the slowest of 252 claims took 21 ms. I have not traced what it waited for. The
-claims went on.
+It varies. Over 14 more runs the migrations took between 0.3 and 1.9 seconds, and the slowest claim of
+all was 22 ms. The time goes into the index builds, which also wait for older transactions, in one run
+for the query with which the test itself watches the locks. That is how `CONCURRENTLY` works: it waits,
+the claims go on.
+
+One thing can still hold up claims for about a second. If autovacuum is working on the table when `0002`
+or `0004` starts, the `ALTER TABLE` waits for it, and claims wait behind the `ALTER TABLE`. Postgres
+cancels the autovacuum after one second (`deadlock_timeout`). I did not see it happen; `lock_timeout`
+bounds it.
 
 The index builds too fast here to show that `CONCURRENTLY` matters. `TestIndexBuildDoesNotBlockWrites`
 shows that.
@@ -306,6 +313,10 @@ costs about a minute.
 to staging are real. The deploy commands are printed, because there is no AWS account. **Production is
 switched off and has never run.** It may be switched on (`PRODUCTION_APPROVAL`) only after a required
 reviewer is set up in GitHub, because the workflow itself cannot check that.
+
+**An older commit cannot replace a newer one.** Checks may finish in the wrong order, so each deploy first
+asks whether its commit is still the newest on `main`. If not, it fails, and that run stays red. A
+rollback names its commit in a repository variable, so it is a decision and not an accident.
 
 ## Rollback
 

@@ -6,6 +6,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strings"
 	"text/tabwriter"
 	"time"
 
@@ -126,4 +127,36 @@ Next: look for order %[1]s in the ERP.
   It is there:      opsctl mark-synced %[1]s --seen %[2]s --erp-reference <its reference>
   It is not there:  opsctl replay %[1]s --seen %[2]s --erp-checked
 `, j.OrderID, domain.SeenCode(j))
+}
+
+func blockers(ctx context.Context, args []string, out io.Writer) error {
+	fs := flag.NewFlagSet("blockers", flag.ContinueOnError)
+	openFor := fs.Duration("min", 10*time.Second, "")
+	if _, err := parse(fs, args, 0, 0); err != nil {
+		return err
+	}
+	pool, err := connect(ctx, postgres.NewReadOnlyPool)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+	sessions, err := newOps(pool).Jobs.Blockers(ctx, *openFor)
+	if err != nil {
+		return err
+	}
+	if len(sessions) == 0 {
+		fmt.Fprintf(out, "No transaction has been open for %s, and nobody waits for a lock.\n", *openFor)
+		return nil
+	}
+
+	w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
+	fmt.Fprintln(w, "PID\tOPEN FOR\tWAITS FOR\tSTATE\tQUERY")
+	for _, s := range sessions {
+		waitsFor := "-"
+		if len(s.WaitsFor) > 0 {
+			waitsFor = strings.Trim(fmt.Sprint(s.WaitsFor), "[]")
+		}
+		fmt.Fprintf(w, "%d\t%s\t%s\t%s\t%s\n", s.PID, s.OpenFor.Round(time.Second), waitsFor, s.State, s.Query)
+	}
+	return w.Flush()
 }

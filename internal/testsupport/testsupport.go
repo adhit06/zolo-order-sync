@@ -115,7 +115,9 @@ func LoadJobs(t *testing.T, pool *pgxpool.Pool, succeeded, pending int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := pool.Exec(ctx, `ANALYZE sync_jobs`); err != nil {
+	// As in a table that has been in use: otherwise autovacuum starts on the new
+	// rows at some point during the test, and a schema change has to wait for it.
+	if _, err := pool.Exec(ctx, `VACUUM (ANALYZE) sync_jobs`); err != nil {
 		t.Fatal(err)
 	}
 }

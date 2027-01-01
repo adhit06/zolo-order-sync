@@ -144,6 +144,15 @@ jobs:
     environment: staging
     concurrency: deploy-staging # one deploy at a time
     steps:
+      # The checks of two commits can finish in the wrong order, and an old run can
+      # be started again. Going back takes a decision: see "Roll back" in RUNBOOK.md.
+      - name: refuse to replace a newer commit
+        if: vars.ROLLBACK_TO != github.sha
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [ "$newest" = "$GITHUB_SHA" ] || { echo "::error::main is at $newest already"; exit 1; }
+        env:
+          GH_TOKEN: ${{ github.token }}
       # Stubbed: there is no AWS account. The promotion itself is real.
       - run: |
           echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
@@ -167,6 +176,15 @@ jobs:
     environment: production
     concurrency: deploy-production # one deploy at a time
     steps:
+      # The checks of two commits can finish in the wrong order, and an old run can
+      # be started again. Going back takes a decision: see "Roll back" in RUNBOOK.md.
+      - name: refuse to replace a newer commit
+        if: vars.ROLLBACK_TO != github.sha
+        run: |
+          newest=$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)
+          [ "$newest" = "$GITHUB_SHA" ] || { echo "::error::main is at $newest already"; exit 1; }
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: |
           echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
           echo "would run: tofu -chdir=infra apply -target-file=ops-first.targets -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"

@@ -2,6 +2,8 @@ package postgres_test
 
 import (
 	"context"
+	"os"
+	"os/exec"
 	"testing"
 	"time"
 
@@ -109,5 +111,60 @@ func TestIndexBuildDoesNotBlockWrites(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, indexOID).Scan(&built); err != nil || built != building {
 		t.Errorf("index %d became %d, %v: the build was started over", building, built, err)
+	}
+}
+
+// A migrator that is killed in the middle of an index build. Postgres must
+// notice, or the migration lock stays taken until the build is done.
+func TestKilledMigratorGivesUpTheLock(t *testing.T) {
+	ctx := context.Background()
+	if dbURL := os.Getenv("MIGRATE_AND_BE_KILLED"); dbURL != "" {
+		t.Fatal(postgres.Migrate(ctx, dbURL, nil)) // the process started below
+	}
+	pool, dbURL := testsupport.NewDB(t)
+	testsupport.LoadJobs(t, pool, 0, 1)
+	if _, err := pool.Exec(ctx, `DROP INDEX sync_jobs_tenant_status_idx;
+		DELETE FROM schema_migrations WHERE version LIKE '%0003%'`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := pool.Begin(ctx) // the build waits for this transaction
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, `UPDATE sync_jobs SET updated_at = now()`); err != nil {
+		t.Fatal(err)
+	}
+
+	migrator := exec.Command(os.Args[0], "-test.run=^TestKilledMigratorGivesUpTheLock$")
+	migrator.Env = append(os.Environ(), "MIGRATE_AND_BE_KILLED="+dbURL)
+	if err := migrator.Start(); err != nil {
+		t.Fatal(err)
+	}
+	locks := func(want int) bool {
+		for range 100 {
+			var n int
+			if err := pool.QueryRow(ctx, `SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'
+				AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`).Scan(&n); err != nil {
+				t.Fatal(err)
+			}
+			if n == want {
+				return true
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+		return false
+	}
+	started := locks(1)
+	time.Sleep(500 * time.Millisecond) // let the build start waiting
+	if err := migrator.Process.Kill(); err != nil {
+		t.Fatal(err)
+	}
+	_ = migrator.Wait()
+	if !started {
+		t.Fatal("the migrator never took the lock")
+	}
+	if !locks(0) {
+		t.Error("the killed migrator still holds the migration lock after 10 seconds")
 	}
 }

@@ -134,3 +134,24 @@ func (o Ops) MarkSynced(ctx context.Context, job domain.JobDetail, erpReference,
 		error_detail = left('found in the ERP by ' || $4::text || ', was: ' || COALESCE(error_detail, ''), 2000)`,
 		clean(erpReference), clean(by))
 }
+
+func (o Ops) Blockers(ctx context.Context, openFor time.Duration) ([]domain.Session, error) {
+	rows, err := o.Pool.Query(ctx, `
+		WITH s AS MATERIALIZED (
+			SELECT pid, clock_timestamp() - xact_start AS open_for, pg_blocking_pids(pid) AS waits_for,
+				COALESCE(state, '') AS state, left(regexp_replace(query, '\s+', ' ', 'g'), 80) AS query
+			FROM pg_stat_activity
+			WHERE datname = current_database() AND pid <> pg_backend_pid() AND xact_start IS NOT NULL
+		)
+		SELECT pid, open_for, waits_for, state, query FROM s
+		WHERE open_for >= $1::interval OR cardinality(waits_for) > 0 OR pid IN (SELECT unnest(waits_for) FROM s)
+		ORDER BY open_for DESC LIMIT 20`, openFor)
+	if err != nil {
+		return nil, fmt.Errorf("blockers: %w", err)
+	}
+	sessions, err := pgx.CollectRows(rows, pgx.RowToStructByPos[domain.Session])
+	if err != nil {
+		return nil, fmt.Errorf("blockers: %w", err)
+	}
+	return sessions, nil
+}

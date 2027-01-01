@@ -26,8 +26,9 @@ about 16 minutes after it began, 5 of which are the time an order has.
 | Alerts, metrics | http://127.0.0.1:9090/alerts | not set up yet |
 | Traces | http://127.0.0.1:16686 | not set up yet |
 
-Below, `opsctl` stands for the operator tool. `queue-stats`, `inspect` and every command without
-`--execute` cannot change anything: run them freely.
+Below, `opsctl` stands for the operator tool. `queue-stats`, `inspect` and `blockers` only
+read. `replay` and `mark-synced` change nothing without `--execute`. Run all of these freely. `migrate` and
+`backfill-erp-reference` are for releases and act at once.
 
 ## Orders are piling up in PENDING
 
@@ -86,14 +87,18 @@ Signs: `"claim failed"` in the worker log, `/readyz` answers 503, `queue-stats` 
 for what blocks:
 
 ```
-docker compose exec postgres psql -U app ordersync -c "
-  SELECT pid, now() - xact_start AS open_for, state, wait_event_type, left(query, 80) AS query
-  FROM pg_stat_activity WHERE xact_start IS NOT NULL ORDER BY xact_start LIMIT 10"
+opsctl blockers
 ```
 
-A transaction open for many minutes blocks migrations and cleanup. Find its owner; as a last resort
-`SELECT pg_terminate_backend(<pid>)`. On AWS also check CPU, storage and connections of the RDS
-instance.
+It lists transactions that are open for more than 10 seconds, and who waits for whom. A transaction
+open for many minutes blocks migrations and cleanup. Find its owner. As a last resort end it with
+`SELECT pg_terminate_backend(<pid>)`; `opsctl` cannot, because it only reads:
+
+- locally: `docker compose exec postgres psql -U app ordersync`
+- on AWS: with `psql` from a host that the security group of the database lets in. We have not built
+  one. If the blocker is one of our own tasks, stopping that task is enough.
+
+On AWS also check CPU, storage and connections of the RDS instance.
 
 ### 5. Is it just a lot of orders?
 
@@ -179,8 +184,16 @@ Orders already submitted still go out, if workers are up. New ones are refused.
 
 ## Roll back
 
-Run the deploy of the last good commit again: its image is still there, and nothing is built. On AWS a
-release whose tasks do not become healthy rolls back by itself.
+1. In the repository settings on GitHub, set the Actions variable `ROLLBACK_TO` to the full SHA of the
+   last good commit. Without it the pipeline refuses to replace a newer commit by an older one.
+2. Open the run of that commit on `main` and re-run its `staging` job only. `production` follows after
+   approval. This deploys the image of that run; "Re-run all jobs" would build a new one. GitHub allows
+   it for 30 days. For an older release run the commands that the job prints, with the digest from the
+   registry.
+3. Reject the approval of the bad release if it still waits, and revert the bad commit on `main`.
+   Otherwise the next merge brings it back. Then delete `ROLLBACK_TO`.
+
+On AWS a release whose tasks do not become healthy rolls back by itself.
 
 The database is not rolled back and does not need to be: migrations only add things, and the previous
 release works with the newer schema. Workers finish what they are sending before they stop.

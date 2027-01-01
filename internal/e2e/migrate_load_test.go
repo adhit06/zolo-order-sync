@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"order-sync/internal/adapter/postgres"
@@ -34,6 +35,20 @@ func probeClaim(ctx context.Context, pool *pgxpool.Pool) (int, error) {
 			lease_token = gen_random_uuid(), lease_until = now() + interval '1 minute', lease_owner = 'probe'
 		FROM next WHERE j.id = next.id`)
 	return int(tag.RowsAffected()), err
+}
+
+// lockWaiters names every session that waits for a lock, and who holds it.
+func lockWaiters(ctx context.Context, pool *pgxpool.Pool) ([]string, error) {
+	rows, err := pool.Query(ctx, `
+		SELECT format('%s waits for %s (%s)', left(regexp_replace(a.query, '\s+', ' ', 'g'), 60),
+			b.backend_type, left(regexp_replace(b.query, '\s+', ' ', 'g'), 60))
+		FROM pg_stat_activity a CROSS JOIN LATERAL unnest(pg_blocking_pids(a.pid)) p(pid)
+		JOIN pg_stat_activity b ON b.pid = p.pid
+		WHERE a.datname = current_database() AND a.wait_event_type = 'Lock'`)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
 // `make migrate-under-load`: the release that adds erp_reference rolls out while
@@ -65,8 +80,9 @@ func TestMigrateUnderLoad(t *testing.T) {
 	stop := make(chan struct{})
 	var watchers sync.WaitGroup
 	var maxClaim, maxGap time.Duration
-	var claims, lockWaits int
-	watchers.Go(func() { // how long does a claim take?
+	var claims int
+	lockWaits := map[string]int{} // who waited for whom, and in how many samples
+	watchers.Go(func() {          // how long does a claim take?
 		for {
 			select {
 			case <-stop:
@@ -94,8 +110,13 @@ func TestMigrateUnderLoad(t *testing.T) {
 				last, moved = n, time.Now()
 			}
 			maxGap = max(maxGap, time.Since(moved))
-			lockWaits = max(lockWaits, count(`SELECT count(*) FROM pg_stat_activity
-				WHERE datname = current_database() AND wait_event_type = 'Lock'`))
+			waits, err := lockWaiters(ctx, s.pool)
+			if err != nil {
+				t.Error(err)
+			}
+			for _, w := range waits {
+				lockWaits[w]++
+			}
 		}
 	})
 
@@ -127,7 +148,7 @@ func TestMigrateUnderLoad(t *testing.T) {
 	}
 
 	t.Logf("migration took %s with %d of %d jobs still waiting (%d when it ended)", took.Round(time.Millisecond), before, backlog, after)
-	t.Logf("while it ran: %d probe claims, slowest %s; longest pause in completions %s; most sessions waiting for a lock %d",
+	t.Logf("while it ran: %d probe claims, slowest %s; longest pause in completions %s; lock waits seen: %v",
 		claims, maxClaim.Round(time.Millisecond), maxGap.Round(time.Millisecond), lockWaits)
 	t.Logf("backfill filled %d rows in %s", filled, time.Since(start).Round(time.Millisecond))
 

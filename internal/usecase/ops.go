@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"order-sync/internal/domain"
 )
@@ -20,6 +21,9 @@ type OpsRepo interface {
 	// Inspect returns domain.ErrJobNotFound if the order was never submitted.
 	Inspect(ctx context.Context, orderID string) (domain.JobDetail, error)
 	Overview(ctx context.Context) (domain.QueueOverview, error)
+	// Blockers returns the database sessions that have been in a transaction for
+	// at least openFor, wait for a lock, or make another one wait. Oldest first.
+	Blockers(ctx context.Context, openFor time.Duration) ([]domain.Session, error)
 	// FindReplayable returns dead and failed jobs the ERP does not have, those
 	// that come after the given one or, with nil, from the start. The ones that
 	// changed last come last: jobs that fail again cannot block the others.
