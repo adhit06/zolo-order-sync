@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -50,10 +52,9 @@ func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	// A transport error says nothing about whether the ERP booked the order.
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, transient("the ERP could not be reached", err)
+		return nil, &domain.DispatchError{Public: "the ERP could not be reached", Detail: err, OutcomeUnknown: !neverSent(err)}
 	}
 	defer res.Body.Close()
 	answer, readErr := io.ReadAll(io.LimitReader(res.Body, maxResponse))
@@ -69,6 +70,13 @@ func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
 		return nil, nil
 	}
 	return answer, nil
+}
+
+// neverSent reports whether the connection itself failed. Any other transport
+// error says nothing about whether the ERP booked the order.
+func neverSent(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
 }
 
 // newRequest maps the order to its tenant's request. Its errors mean that the
@@ -113,6 +121,10 @@ func rejection(code int, answer []byte) error {
 	case code < http.StatusBadRequest, code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusMethodNotAllowed:
 		return transient("the ERP is not accepting requests", detail)
+	// A proxy gave up on the ERP behind it, which may still have booked the order.
+	case code == http.StatusBadGateway, code == http.StatusGatewayTimeout:
+		return &domain.DispatchError{Public: "the ERP is having problems", Detail: detail, OutcomeUnknown: true}
+	// Any other error is the ERP's own word that it did not book the order.
 	case code == http.StatusRequestTimeout, code == http.StatusTooEarly,
 		code == http.StatusTooManyRequests, code >= 500:
 		return transient("the ERP is having problems", detail)

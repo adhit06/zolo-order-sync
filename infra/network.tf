@@ -1,5 +1,5 @@
-# Ingress is what matters here: the load balancer reaches the API, the API and
-# the worker reach the database, and nothing reaches the worker.
+# Ingress is what matters here: the load balancer reaches the API, the API, the
+# worker and operator tasks reach the database, and nothing reaches those two.
 
 resource "aws_security_group" "alb" {
   name_prefix = "${var.name}-alb-"
@@ -20,6 +20,12 @@ resource "aws_security_group" "worker" {
   ingress     = [] # stated, so that the test can hold us to it
 }
 
+resource "aws_security_group" "ops" {
+  name_prefix = "${var.name}-ops-"
+  description = "Operator tasks: outbound only"
+  vpc_id      = var.vpc_id
+}
+
 resource "aws_security_group" "db" {
   name_prefix = "${var.name}-db-"
   description = "Postgres"
@@ -35,6 +41,7 @@ locals {
       api_from_alb   = { to = "api", from = "alb", cidr = null, port = 8080 }
       db_from_api    = { to = "db", from = "api", cidr = null, port = 5432 }
       db_from_worker = { to = "db", from = "worker", cidr = null, port = 5432 }
+      db_from_ops    = { to = "db", from = "ops", cidr = null, port = 5432 }
     },
   )
 
@@ -42,12 +49,14 @@ locals {
     alb    = aws_security_group.alb.id
     api    = aws_security_group.api.id
     worker = aws_security_group.worker.id
+    ops    = aws_security_group.ops.id
     db     = aws_security_group.db.id
   }
 
   task_security_groups = {
     api    = aws_security_group.api.id
     worker = aws_security_group.worker.id
+    ops    = aws_security_group.ops.id
   }
 
   # The worker's way out to the ERP follows the URL, so the two cannot disagree.

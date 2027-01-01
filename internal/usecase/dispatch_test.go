@@ -35,7 +35,7 @@ func (r *recorder) Succeed(_ context.Context, _ domain.Claim, answer []byte) err
 	return nil
 }
 
-func (r *recorder) Retry(_ context.Context, _ domain.Claim, d time.Duration, _, _ string) (domain.Status, error) {
+func (r *recorder) Retry(_ context.Context, _ domain.Claim, d time.Duration, _ *domain.DispatchError) (domain.Status, error) {
 	r.calls, r.delay = append(r.calls, "retry"), d
 	if r.failing() {
 		return "", errBroken
@@ -43,7 +43,7 @@ func (r *recorder) Retry(_ context.Context, _ domain.Claim, d time.Duration, _, 
 	return domain.StatusPending, nil
 }
 
-func (r *recorder) Fail(context.Context, domain.Claim, string, string) error {
+func (r *recorder) Fail(context.Context, domain.Claim, *domain.DispatchError) error {
 	r.calls = append(r.calls, "fail")
 	if r.failing() {
 		return errBroken

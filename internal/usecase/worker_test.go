@@ -22,7 +22,7 @@ func (q *oneJob) Claim(context.Context, string, int, time.Duration) ([]domain.Cl
 	}
 	return nil, nil
 }
-func (q *oneJob) Release(context.Context, domain.Claim) error { q.released.Add(1); return nil }
+func (q *oneJob) Release(context.Context, domain.Claim, bool) error { q.released.Add(1); return nil }
 func (q *oneJob) Succeed(context.Context, domain.Claim, []byte) error {
 	q.succeeded.Add(1)
 	return nil

@@ -59,6 +59,7 @@ jobs:
             sleep 1
           done
           curl -fsS http://127.0.0.1:8080/orders/ord_998123/sync | grep '"status":"succeeded"'
+          docker compose run --rm ops inspect ord_998123 | grep 'erp reference'
           docker compose down -v
       - name: integration tests (real Postgres and mock ERP, race detector)
         run: make test
@@ -134,8 +135,10 @@ jobs:
       # Stubbed: there is no AWS account. The promotion itself is real.
       - run: |
           echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
+          echo "would run: tofu -chdir=infra apply -target=module.ops -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
+          echo "would run: aws ecs run-task order-sync-staging-ops migrate, and wait for it to succeed"
           echo "would run: tofu -chdir=infra apply -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
-          echo "would then run once: opsctl backfill-erp-reference (needs its own task definition, not built)"
+          echo "would then run once: aws ecs run-task ... backfill-erp-reference"
         env:
           IMAGE: ${{ needs.image.outputs.ref }}
           ECR: 123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/order-sync # example account
@@ -154,8 +157,10 @@ jobs:
     steps:
       - run: |
           echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
+          echo "would run: tofu -chdir=infra apply -target=module.ops -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
+          echo "would run: aws ecs run-task order-sync-production-ops migrate, and wait for it to succeed"
           echo "would run: tofu -chdir=infra apply -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
-          echo "would then run once: opsctl backfill-erp-reference (needs its own task definition, not built)"
+          echo "would then run once: aws ecs run-task ... backfill-erp-reference"
         env:
           IMAGE: ${{ needs.image.outputs.ref }}
           ECR: 123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/order-sync # example account

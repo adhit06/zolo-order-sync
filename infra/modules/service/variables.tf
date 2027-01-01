@@ -4,12 +4,38 @@ variable "cluster_arn" { type = string }
 variable "image" { type = string }
 variable "ecr_repository_arn" { type = string }
 variable "entry_point" { type = list(string) }
-variable "subnet_ids" { type = list(string) }
-variable "security_group_id" { type = string }
-variable "desired_count" { type = number }
 variable "stop_timeout_seconds" { type = number }
-variable "minimum_healthy_percent" { type = number }
-variable "maximum_percent" { type = number }
+
+variable "run_as_service" {
+  description = "False for a task that is only started by hand. The next five are then not needed."
+  type        = bool
+  default     = true
+}
+
+variable "subnet_ids" {
+  type    = list(string)
+  default = null
+}
+
+variable "security_group_id" {
+  type    = string
+  default = null
+}
+
+variable "desired_count" {
+  type    = number
+  default = null
+}
+
+variable "minimum_healthy_percent" {
+  type    = number
+  default = null
+}
+
+variable "maximum_percent" {
+  type    = number
+  default = null
+}
 
 variable "environment" {
   type    = map(string)

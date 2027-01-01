@@ -60,7 +60,7 @@ func TestMigrateUnderLoad(t *testing.T) {
 			}
 			for _, c := range got {
 				claims++
-				if err := queue.Release(ctx, c); err != nil { // never sent
+				if err := queue.Release(ctx, c, false); err != nil { // never sent
 					t.Error(err)
 				}
 			}

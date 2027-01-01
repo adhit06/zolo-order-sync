@@ -123,7 +123,7 @@ func (s slots) giveBack() {
 func (w Worker) release(ctx context.Context, c domain.Claim) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
-	if err := w.Queue.Release(ctx, c); err != nil {
+	if err := w.Queue.Release(ctx, c, false); err != nil {
 		slog.Error("release failed", "order_id", c.OrderID, "error", err)
 	}
 }

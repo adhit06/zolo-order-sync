@@ -83,19 +83,18 @@ func (a attempt) record(ctx context.Context, response []byte, sendErr error) (do
 	defer span.End()
 
 	var failure *domain.DispatchError
+	if sendErr != nil && !errors.As(sendErr, &failure) {
+		failure = &domain.DispatchError{Public: "the ERP is not available", Detail: sendErr, OutcomeUnknown: true}
+	}
 	switch {
 	case sendErr == nil:
 		return domain.StatusSucceeded, a.succeed(ctx, writeCtx, response)
 	case ctx.Err() != nil:
 		return domain.StatusPending, a.release(ctx, writeCtx, sendErr)
-	case errors.As(sendErr, &failure) && failure.Permanent:
+	case failure.Permanent:
 		return domain.StatusFailed, a.fail(ctx, writeCtx, failure)
 	default:
-		public := "the ERP is not available"
-		if failure != nil {
-			public = failure.Public
-		}
-		return a.retry(ctx, writeCtx, public, sendErr)
+		return a.retry(ctx, writeCtx, failure)
 	}
 }
 
@@ -135,7 +134,7 @@ func (a attempt) succeed(ctx, writeCtx context.Context, response []byte) error {
 	if err != nil {
 		return err
 	}
-	a.metrics.Succeeded(a.claim.TenantID, time.Since(a.claim.CreatedAt))
+	a.metrics.Succeeded(a.claim.TenantID, time.Since(a.claim.QueuedAt))
 	a.log.InfoContext(ctx, "order synced")
 	return nil
 }
@@ -144,7 +143,7 @@ func (a attempt) succeed(ctx, writeCtx context.Context, response []byte) error {
 // order; the next attempt sends the same order id so the ERP can deduplicate.
 func (a attempt) release(ctx, writeCtx context.Context, sendErr error) error {
 	err := a.write(ctx, writeCtx, func(ctx context.Context) error {
-		return a.Queue.Release(ctx, a.claim)
+		return a.Queue.Release(ctx, a.claim, true)
 	})
 	a.log.WarnContext(ctx, "released unfinished job on shutdown", "error", sendErr)
 	return err
@@ -152,7 +151,7 @@ func (a attempt) release(ctx, writeCtx context.Context, sendErr error) error {
 
 func (a attempt) fail(ctx, writeCtx context.Context, failure *domain.DispatchError) error {
 	err := a.write(ctx, writeCtx, func(ctx context.Context) error {
-		return a.Queue.Fail(ctx, a.claim, failure.Public, failure.Detail.Error())
+		return a.Queue.Fail(ctx, a.claim, failure)
 	})
 	if err == nil {
 		a.metrics.Failed(a.claim.TenantID)
@@ -161,11 +160,11 @@ func (a attempt) fail(ctx, writeCtx context.Context, failure *domain.DispatchErr
 	return err
 }
 
-func (a attempt) retry(ctx, writeCtx context.Context, public string, sendErr error) (domain.Status, error) {
+func (a attempt) retry(ctx, writeCtx context.Context, failure *domain.DispatchError) (domain.Status, error) {
 	delay := domain.Backoff(a.claim.Attempts, a.BaseDelay, a.MaxDelay)
 	var status domain.Status
 	err := a.write(ctx, writeCtx, func(ctx context.Context) (err error) {
-		status, err = a.Queue.Retry(ctx, a.claim, delay, public, sendErr.Error())
+		status, err = a.Queue.Retry(ctx, a.claim, delay, failure)
 		return err
 	})
 	switch {
@@ -175,6 +174,6 @@ func (a attempt) retry(ctx, writeCtx context.Context, public string, sendErr err
 	default:
 		a.metrics.Retried(a.claim.TenantID)
 	}
-	a.log.WarnContext(ctx, "attempt failed", "error", sendErr, "next_status", status, "delay_ms", delay.Milliseconds())
+	a.log.WarnContext(ctx, "attempt failed", "error", failure, "next_status", status, "delay_ms", delay.Milliseconds())
 	return status, err
 }

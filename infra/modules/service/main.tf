@@ -1,4 +1,4 @@
-# One Fargate service with its own log group and its own two roles. Roles are
+# One Fargate service, or only a task to run by hand, with its own log group and its own two roles. Roles are
 # never shared between services, so neither can read what the other reads.
 
 resource "aws_cloudwatch_log_group" "this" {
@@ -121,6 +121,7 @@ resource "aws_ecs_task_definition" "this" {
 }
 
 resource "aws_ecs_service" "this" {
+  count           = var.run_as_service ? 1 : 0
   name            = var.name
   cluster         = var.cluster_arn
   task_definition = aws_ecs_task_definition.this.arn

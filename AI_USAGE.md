@@ -125,3 +125,14 @@ Notes are added per slice while working, not reconstructed at the end.
 - Every Go fix started from a test that failed. Queue statistics were measured with a million pending
   jobs: 85 ms.
 - Not fixed, a known limit: tenants share one queue, so a hanging ERP of one delays the others.
+
+## Slice 9: ops CLI
+- Claude Code wrote the commands, the replay rules, migration 0004, the tests and the task definition.
+- The exercise asks that a replay never books an order twice. The first idea, to rely on the ERP's
+  deduplication as retries do, was rejected: a replay can come days later. Jobs now remember that an
+  attempt ended without an answer, and such a job needs a look in the ERP first.
+- Checked: nine guards were broken on purpose, each turned a test red; the commands were run against
+  a live queue, from a dead order to a booked one.
+- Cost of the new age calculation: queue statistics with a million pending jobs take 490 ms instead
+  of 85 ms, because the index no longer holds all it needs. Accepted, the limit is 2 s.
+- Cut: the MCP server.

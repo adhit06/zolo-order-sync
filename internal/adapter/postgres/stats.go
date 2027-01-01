@@ -10,12 +10,13 @@ import (
 	"order-sync/internal/domain"
 )
 
-// Stats counts unfinished jobs. It reads only the partial index on them, so it
+// Stats counts unfinished jobs. A replayed job counts from its replay, or every
+// replay of an old order would look like a stalled queue. It reads only the partial index on them, so it
 // stays cheap however many jobs have succeeded.
 func (q Queue) Stats(ctx context.Context) (domain.QueueStats, error) {
 	stats := domain.QueueStats{Jobs: map[domain.Status]int{}}
 	rows, err := q.Pool.Query(ctx, `
-		SELECT status, count(*), extract(epoch FROM now() - min(created_at))::float8
+		SELECT status, count(*), extract(epoch FROM now() - min(COALESCE(replayed_at, created_at)))::float8
 		FROM sync_jobs WHERE status <> 'succeeded' GROUP BY status`)
 	if err != nil {
 		return stats, fmt.Errorf("queue stats: %w", err)
