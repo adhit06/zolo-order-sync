@@ -14,3 +14,7 @@ output "container" {
 output "load_balancers" {
   value = aws_ecs_service.this.load_balancer
 }
+
+output "security_group_ids" {
+  value = aws_ecs_service.this.network_configuration[0].security_groups
+}

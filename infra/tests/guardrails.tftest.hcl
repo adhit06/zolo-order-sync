@@ -41,7 +41,7 @@ override_resource {
 variables {
   vpc_id             = "vpc-1"
   private_subnet_ids = ["subnet-a", "subnet-b"]
-  image              = "repo/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  image              = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   ecr_repository_arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/order-sync"
   certificate_arn    = "arn:aws:acm:ap-southeast-1:123456789012:certificate/1"
   alb_allowed_cidrs  = ["10.0.0.0/8"]
@@ -58,6 +58,11 @@ run "worker_is_unreachable" {
   assert {
     condition     = alltrue([for rule in values(local.ingress_rules) : rule.to != "worker"])
     error_message = "no ingress rule may lead to the worker"
+  }
+  # The rules above are about this group, so the worker must really be in it.
+  assert {
+    condition     = module.worker.security_group_ids == toset([aws_security_group.worker.id]) && local.security_groups.worker == aws_security_group.worker.id
+    error_message = "the worker must use its own security group"
   }
   assert {
     condition     = length(module.worker.load_balancers) == 0
@@ -154,5 +159,26 @@ run "erp_port_ignores_colons_in_ipv6" {
   assert {
     condition     = local.erp_port == 80
     error_message = "part of the address was taken for the port"
+  }
+}
+
+run "an_image_the_tasks_cannot_pull_is_refused" {
+  command = plan
+  variables { image = "ghcr.io/someone/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+  expect_failures = [var.image]
+}
+
+run "a_name_rds_refuses_is_refused" {
+  command = plan
+  variables { name = "order--sync" }
+  expect_failures = [var.name]
+}
+
+run "a_new_erp_address_restarts_the_worker" {
+  command = apply
+  assert {
+    condition = one([for e in module.worker.container.environment : e.value if e.name == "ERP_BASE_URL_VERSION"]
+    ) == tostring(aws_ssm_parameter.erp_base_url.version)
+    error_message = "running tasks would keep the old address"
   }
 }

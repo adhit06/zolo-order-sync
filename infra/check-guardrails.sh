@@ -9,6 +9,10 @@ fail() {
 	exit 1
 }
 
+# OpenTofu loads these too, and the checks below would not see them.
+[ -z "$(find . -name .terraform -prune -o \( -name '*.tofu' -o -name '*.tf.json' -o -name '*.tofu.json' \) -print)" ] ||
+	fail "only .tf files: the checks do not read .tofu or JSON configuration"
+
 count() {
 	cat ./*.tf modules/*/*.tf | grep -cE "$1" || true
 }

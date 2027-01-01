@@ -3,10 +3,11 @@ variable "name" {
   type        = string
   default     = "order-sync"
 
-  # The target group is "<name>-api" and may have 32 characters.
+  # The target group is "<name>-api" and may have 32 characters. RDS refuses a
+  # dash at the end or two in a row.
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]*$", var.name)) && length(var.name) <= 28
-    error_message = "name must be at most 28 lowercase letters, digits or dashes"
+    condition     = can(regex("^[a-z][a-z0-9]*(-[a-z0-9]+)*$", var.name)) && length(var.name) <= 28
+    error_message = "name must be at most 28 lowercase letters and digits, in words joined by single dashes"
   }
 }
 
@@ -32,12 +33,12 @@ variable "public_subnet_ids" {
 }
 
 variable "image" {
-  description = "Image by digest, so that staging and production run the same bytes."
+  description = "Image in ECR, by digest, so that staging and production run the same bytes."
   type        = string
 
   validation {
-    condition     = can(regex("@sha256:[0-9a-f]{64}$", var.image))
-    error_message = "image must be pinned by digest: repository@sha256:..."
+    condition     = can(regex("^[0-9]{12}\\.dkr\\.ecr\\.[a-z0-9-]+\\.amazonaws\\.com/[^@]+@sha256:[0-9a-f]{64}$", var.image))
+    error_message = "image must be in ECR, the only registry the tasks may pull from, and pinned by digest: <account>.dkr.ecr.<region>.amazonaws.com/<repository>@sha256:..."
   }
 }
 

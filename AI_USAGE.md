@@ -110,3 +110,18 @@ Notes are added per slice while working, not reconstructed at the end.
   migrate-under-load and tofu-check. Four guarantees were broken on purpose after the clean-up (no
   drain, no dead-letter, a retried 400, leaked worker slots) and a test went red for each.
 - The plan that listed the slices was lost; `docs/SLICES.md` restores it, with 9-13 newly drawn up.
+
+## Independent review of slices 1-8
+- Two separate agents, not told what the earlier audit had concluded, reviewed the service and the
+  infrastructure. They found what that audit had missed.
+- Worst one: if the database went away for a few seconds right after the ERP booked an order, all
+  three writes failed within milliseconds and the order was sent again. Reproduced with a proxy that
+  cuts the database connection (the ERP received two requests), then fixed.
+- Also fixed: a concurrent index build started over behind a long transaction; escaped order ids
+  gave a 404; a price of `18.5000` was refused; the lease check ignored a slow claim; jobs reaped
+  during shutdown were not counted; a new ERP address did not restart the workers; CI promoted an
+  image from a registry the tasks may not pull from; a run waiting for approval would have blocked
+  later ones; two infrastructure guardrails could be bypassed.
+- Every Go fix started from a test that failed. Queue statistics were measured with a million pending
+  jobs: 85 ms.
+- Not fixed, a known limit: tenants share one queue, so a hanging ERP of one delays the others.

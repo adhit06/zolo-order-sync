@@ -74,6 +74,9 @@ module "worker" {
   environment = merge(local.database_environment, {
     DRAIN_GRACE  = "${var.drain_grace_seconds}s"
     STOP_TIMEOUT = "${var.stop_timeout_seconds}s"
+    # Not read by the worker. ECS resolves a parameter only when a task starts:
+    # this turns a new address into a new revision, and so into a deployment.
+    ERP_BASE_URL_VERSION = tostring(aws_ssm_parameter.erp_base_url.version)
   })
   injected_parameters = { ERP_BASE_URL = aws_ssm_parameter.erp_base_url.arn }
   task_secret_arns    = [local.db_secret_arn]
