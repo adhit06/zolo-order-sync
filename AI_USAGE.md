@@ -188,3 +188,22 @@ nobody had checked. Both are corrected.
   while its own table showed two that can for a moment.
 - Checked again in the code: the findings that changed a statement about lost or repeated orders,
   the locks, the indexes and the production step.
+
+## Fifth independent review, of slices 1-12
+No way to lose or double an order that was not written down. Nine smaller findings, among them a deploy
+that could replace a newer one, a runbook step that needs `psql` where there is none, and a killed
+migrator that kept the migration lock. Each change in the Go code has a test that
+failed before.
+
+One finding was a wrong explanation: the reviewer and the model both blamed autovacuum for a slow
+migration run. Recording who waits for whom over 14 runs never showed that. The index build takes
+longer at times, and waits for older transactions, once for the test's own query.
+
+## Slice 13: README and roadmap
+- Claude Code wrote both, and took the screenshots from running programs. Why I chose the exercise and
+  my feedback on it are my answers.
+- Checked by running the demo. The `curl` commands went to the real programs, the `docker compose` ones
+  to a stand-in, because there is no Docker on this machine. That showed that the first status
+  query comes too early and says "pending", so the demo now waits two seconds.
+- A separate agent read the README as a stranger. It found that any re-run switched off the new guard
+  against deploying an old commit, and that the runbook called `opsctl migrate` harmless.

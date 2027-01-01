@@ -19,12 +19,12 @@ breakdown** of what the exercise still asks for, and may differ from the origina
 | 10 | SLO, burn-rate alert as code, Prometheus in compose, `RUNBOOK.md` | 3e | `ops/prometheus/`, `0005_created_index.sql` | Done, proven locally only |
 | 11 | `make chaos` and `GAMEDAY.md` | 3f | `ops/chaos/` | Done |
 | 12 | `DECISIONS.md` | Deliverables | `DECISIONS.md` | Done |
-| 13 | `README.md` with screenshots, `ROADMAP.md`, production approval, final check | General instructions, 3d | | Next |
+| 13 | `README.md` with screenshots, `ROADMAP.md`, production approval, final check | General instructions, 3d | `README.md`, `ROADMAP.md` | Written; the approval waits for the repository settings |
 
 The order matters: the game day (11) uses the ops CLI (9), the alert and the runbook (10), and
 `DECISIONS.md` (12) reports what it found. The MCP server, a stretch goal, was cut.
 
-## Where to find slices 1-11
+## Where to find each slice
 
 1. `cmd/`, `internal/adapter/postgres/migrate.go` (advisory lock), `migrations/0001_init.sql`, `compose.yaml`
 2. `internal/adapter/httpapi/`, `internal/usecase/enqueue.go`, `internal/adapter/postgres/jobs.go` (`UNIQUE (order_id)`)
@@ -37,7 +37,5 @@ The order matters: the game day (11) uses the ops CLI (9), the alert and the run
 9. `cmd/opsctl/`, `internal/usecase/ops.go`, `internal/domain/ops.go`, `internal/adapter/postgres/ops.go`, `migrations/0004`, `module "ops"` in `infra/services.tf`
 10. `ops/prometheus/` (rules and made-up incidents), `internal/adapter/postgres/stats.go`, `internal/adapter/metrics/`, `RUNBOOK.md`
 11. `ops/chaos/`, `GAMEDAY.md`, the "chaos" step in `ci.yml`
-
-## Found on the way, to handle later
-
-- **13:** `ROADMAP.md` starts from "What I cut" and "Known limits" in `DECISIONS.md`.
+12. `DECISIONS.md`
+13. `README.md`, `ROADMAP.md`, `docs/screenshots/`, the "production" job in `ci.yml`
