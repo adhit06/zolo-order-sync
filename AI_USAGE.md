@@ -166,3 +166,10 @@ Each fix has a test, and each was broken on purpose to see that test fail.
 Two medium and three small findings. The model had written alerts for late orders and for missing
 numbers, and missed the plainest failure: with the API down nobody can submit an order, so none is
 late and no alert fires. Its runbook sent people to a log line that did not exist.
+
+## Slice 11: game day
+- Claude Code wrote the chaos program, ran it, played the person on call and wrote `GAMEDAY.md` from
+  the recorded output. There was no Docker on the machine, so containers are only proven by CI.
+- The run found what three reviews had not: 13,816 calls to an ERP that was down. It also showed two
+  wrong statements in the model's own runbook.
+- Checked that the check works: with the ERP's deduplication off, the same run has to fail, and does.

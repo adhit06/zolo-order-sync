@@ -51,3 +51,14 @@ PROMTOOL ?= $(COMPOSE) run --rm --no-deps -w /etc/prometheus --entrypoint promto
 .PHONY: alert-check
 alert-check:
 	cd ops/prometheus && $(PROMTOOL) check config prometheus.yml && $(PROMTOOL) test rules rules_test.yml
+
+# Break the running stack on purpose, under a steady stream of orders, and check
+# that no order is lost or booked twice. See GAMEDAY.md. About 16 minutes; a
+# short one: make chaos BASELINE=10s OUTAGE=30s
+BASELINE ?= 2m
+OUTAGE ?= 10m
+.PHONY: chaos
+chaos:
+	$(COMPOSE) up -d --build --wait
+	COMPOSE="$(COMPOSE)" TEST_DATABASE_URL="$(TEST_DATABASE_URL)" \
+		go run ./ops/chaos -baseline $(BASELINE) -outage $(OUTAGE)

@@ -68,8 +68,11 @@ opsctl queue-stats              # MAYBE IN ERP, STATUS, REASON
 | `ERP answered 400`, `422`, jobs are `failed` | It rejects the orders | After a release: [roll back](#roll-back). Otherwise the order data is wrong |
 
 Retries are automatic, with growing pauses of up to 2 minutes, so waiting orders go out within about
-2 minutes of the ERP's return. After 25 attempts, some 20 minutes into an outage, an order becomes
-`dead` and needs a [replay](#replay-an-order).
+2 minutes of the ERP's return. After 25 attempts an order becomes `dead` and needs a
+[replay](#replay-an-order). That takes about 20 minutes, but the pauses are random: expect the first
+ones after 8. Replay them once the ERP is back, not before.
+
+`Attempts per minute` in the alert can be ten times the number of orders. Those are the retries.
 
 ### 3. Is it one customer?
 
@@ -104,7 +107,7 @@ docker compose up -d --no-recreate --scale worker=4      # AWS: set worker_count
 ### When is it over?
 
 `oldest waiting` falls, and `late orders` in `queue-stats` goes to 0. The fast alert clears about 10
-minutes after orders are on time again.
+minutes after orders are on time again, the slow one can take half an hour longer.
 
 ## Replay an order
 

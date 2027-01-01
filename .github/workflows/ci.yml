@@ -70,6 +70,9 @@ jobs:
           done
           echo "$up"; grep -q '"4"\]' <<<"$up"
           docker compose down -v
+      # The short version of GAMEDAY.md, on real containers.
+      - name: chaos
+        run: make chaos BASELINE=10s OUTAGE=30s && docker compose down -v
       - name: integration tests (real Postgres and mock ERP, race detector)
         run: make test
       - name: migration under load

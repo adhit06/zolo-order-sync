@@ -203,26 +203,43 @@ tests:
         eval_time: 30m
         exp_samples: [{value: 0}]
 
-  - name: "a ten minute outage after a quiet hour costs 1.4% of the budget and wakes nobody"
+  # The late orders of the game day, see GAMEDAY.md, but with a full window of
+  # history: 1.3% of the month's budget is gone, which is no reason to wake anybody.
+  - name: "a ten minute outage after six quiet hours pages nobody"
     interval: 15s
     input_series:
       - series: order_sync_due_orders{job="api"}
-        values: 100x480
+        values: 100x1700
       - series: order_sync_late_orders{job="api"}
-        values: 0x260 5+5x19 100x4 100-5x19 0x150
+        values: 0x1460 5+5x19 100x4 100-5x19 0x150
     promql_expr_test:
       - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
-        eval_time: 70m
+        eval_time: 370m
         exp_samples: [{value: 0}]
       - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
-        eval_time: 73m
+        eval_time: 373m
         exp_samples: [{value: 0}]
       - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
-        eval_time: 76m
+        eval_time: 376m
         exp_samples: [{value: 0}]
       - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
-        eval_time: 80m
+        eval_time: 380m
         exp_samples: [{value: 0}]
       - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
-        eval_time: 90m
+        eval_time: 390m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 370m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 373m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 376m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 380m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 390m
         exp_samples: [{value: 0}]
