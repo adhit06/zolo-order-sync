@@ -24,6 +24,7 @@ import (
 
 	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
+	"order-sync/internal/adapter/metrics"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/testsupport"
@@ -81,10 +82,10 @@ func newSystemOn(t *testing.T, database func(*testing.T) (*pgxpool.Pool, string)
 	}
 	erpURL := testsupport.Env(t, "TEST_ERP_URL")
 	pool, dbURL := database(t)
-	metrics := telemetry.NewMetrics(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
+	recorder := metrics.New(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
 	router := httpapi.NewRouter(usecase.Sync{
-		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool}, Metrics: metrics,
-	}, pool, metrics.Handler())
+		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool}, Metrics: recorder,
+	}, pool, recorder.Handler())
 	api := httptest.NewServer(router)
 	t.Cleanup(api.Close)
 

@@ -19,6 +19,7 @@ import (
 
 	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
+	"order-sync/internal/adapter/metrics"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/adapter/secrets"
 	"order-sync/internal/platform/config"
@@ -101,14 +102,14 @@ func run() error {
 	}()
 
 	queue := postgres.Queue{Pool: pool}
-	metrics := telemetry.NewMetrics(queue.Stats, erp.Tenants())
+	recorder := metrics.New(queue.Stats, erp.Tenants())
 
 	// Probes and metrics keep answering while the worker drains.
 	listener, err := net.Listen("tcp", cfg.HTTPAddr)
 	if err != nil {
 		return err
 	}
-	ops := httpapi.NewOpsRouter(pool, metrics.Handler())
+	ops := httpapi.NewOpsRouter(pool, recorder.Handler())
 	ops.Listener = listener
 	go func() {
 		if err := ops.Start(""); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -127,7 +128,7 @@ func run() error {
 			ERP:       erp.NewClient(wcfg.ERPBaseURL, wcfg.ERPTimeout, wcfg.Concurrency),
 			BaseDelay: time.Second,
 			MaxDelay:  2 * time.Minute,
-			Metrics:   metrics,
+			Metrics:   recorder,
 		},
 		Owner:       fmt.Sprintf("%s/%d", host, os.Getpid()),
 		Concurrency: wcfg.Concurrency,

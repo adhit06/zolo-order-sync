@@ -13,6 +13,7 @@ import (
 
 	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
+	"order-sync/internal/adapter/metrics"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/adapter/secrets"
 	"order-sync/internal/platform/config"
@@ -63,9 +64,9 @@ func run() error {
 		}
 	}
 
-	metrics := telemetry.NewMetrics(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
-	sync := usecase.Sync{Orders: orders, Jobs: postgres.Jobs{Pool: pool}, Metrics: metrics}
-	e := httpapi.NewRouter(sync, pool, metrics.Handler())
+	recorder := metrics.New(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
+	sync := usecase.Sync{Orders: orders, Jobs: postgres.Jobs{Pool: pool}, Metrics: recorder}
+	e := httpapi.NewRouter(sync, pool, recorder.Handler())
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- e.Start(cfg.HTTPAddr) }()

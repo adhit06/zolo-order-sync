@@ -1,4 +1,5 @@
-package telemetry
+// Package metrics counts what happens to jobs and serves it to Prometheus.
+package metrics
 
 import (
 	"context"
@@ -13,26 +14,26 @@ import (
 	"order-sync/internal/domain"
 )
 
-// Metrics implements usecase.Recorder and serves /metrics.
-type Metrics struct {
+// Recorder implements usecase.Recorder and serves /metrics.
+type Recorder struct {
 	registry                                                       *prometheus.Registry
 	enqueued, dispatched, succeeded, failed, deadLettered, retries *prometheus.CounterVec
 	duration                                                       *prometheus.HistogramVec
 }
 
-// NewMetrics also exposes the queue gauges, read from the database on every
+// New also exposes the queue gauges, read from the database on every
 // scrape. Every process reports the same values: aggregate them with max().
 //
 // Counters of the known tenants start at zero: a series that only appears with
 // its first event is invisible to rate(), so the first failure would not alert.
-func NewMetrics(stats func(context.Context) (domain.QueueStats, error), tenants []string) *Metrics {
+func New(stats func(context.Context) (domain.QueueStats, error), tenants []string) *Recorder {
 	registry := prometheus.NewRegistry()
 	counter := func(name, help string) *prometheus.CounterVec {
 		c := prometheus.NewCounterVec(prometheus.CounterOpts{Name: name, Help: help}, []string{"tenant"})
 		registry.MustRegister(c)
 		return c
 	}
-	m := &Metrics{
+	r := &Recorder{
 		registry:     registry,
 		enqueued:     counter("order_sync_jobs_enqueued_total", "Jobs created."),
 		dispatched:   counter("order_sync_jobs_dispatched_total", "Attempts to send a job to the ERP."),
@@ -46,29 +47,29 @@ func NewMetrics(stats func(context.Context) (domain.QueueStats, error), tenants 
 			Buckets: []float64{.5, 1, 2, 5, 10, 30, 60, 120, 300, 900, 1800},
 		}, []string{"tenant"}),
 	}
-	registry.MustRegister(m.duration, queueCollector{stats}, collectors.NewGoCollector())
+	registry.MustRegister(r.duration, queueCollector{stats}, collectors.NewGoCollector())
 	for _, tenant := range tenants {
-		for _, c := range []*prometheus.CounterVec{m.enqueued, m.dispatched, m.succeeded, m.failed, m.deadLettered, m.retries} {
+		for _, c := range []*prometheus.CounterVec{r.enqueued, r.dispatched, r.succeeded, r.failed, r.deadLettered, r.retries} {
 			c.WithLabelValues(tenant)
 		}
-		m.duration.WithLabelValues(tenant)
+		r.duration.WithLabelValues(tenant)
 	}
-	return m
+	return r
 }
 
-func (m *Metrics) Handler() http.Handler {
-	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
+func (r *Recorder) Handler() http.Handler {
+	return promhttp.HandlerFor(r.registry, promhttp.HandlerOpts{})
 }
 
-func (m *Metrics) Enqueued(tenant string)     { m.enqueued.WithLabelValues(tenant).Inc() }
-func (m *Metrics) Dispatched(tenant string)   { m.dispatched.WithLabelValues(tenant).Inc() }
-func (m *Metrics) Failed(tenant string)       { m.failed.WithLabelValues(tenant).Inc() }
-func (m *Metrics) DeadLettered(tenant string) { m.deadLettered.WithLabelValues(tenant).Inc() }
-func (m *Metrics) Retried(tenant string)      { m.retries.WithLabelValues(tenant).Inc() }
+func (r *Recorder) Enqueued(tenant string)     { r.enqueued.WithLabelValues(tenant).Inc() }
+func (r *Recorder) Dispatched(tenant string)   { r.dispatched.WithLabelValues(tenant).Inc() }
+func (r *Recorder) Failed(tenant string)       { r.failed.WithLabelValues(tenant).Inc() }
+func (r *Recorder) DeadLettered(tenant string) { r.deadLettered.WithLabelValues(tenant).Inc() }
+func (r *Recorder) Retried(tenant string)      { r.retries.WithLabelValues(tenant).Inc() }
 
-func (m *Metrics) Succeeded(tenant string, age time.Duration) {
-	m.succeeded.WithLabelValues(tenant).Inc()
-	m.duration.WithLabelValues(tenant).Observe(age.Seconds())
+func (r *Recorder) Succeeded(tenant string, age time.Duration) {
+	r.succeeded.WithLabelValues(tenant).Inc()
+	r.duration.WithLabelValues(tenant).Observe(age.Seconds())
 }
 
 var (
