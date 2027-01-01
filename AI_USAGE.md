@@ -161,3 +161,8 @@ Each fix has a test, and each was broken on purpose to see that test fail.
 - Checked: made-up incidents with `promtool`, and one live with the API, two workers and Prometheus.
   For that one the windows were shortened and the orders made older in the database. The count of
   late orders took 134 ms on a million jobs, and 2 ms with the new index.
+
+## Third independent review, of slice 10
+Two medium and three small findings. The model had written alerts for late orders and for missing
+numbers, and missed the plainest failure: with the API down nobody can submit an order, so none is
+late and no alert fires. Its runbook sent people to a log line that did not exist.

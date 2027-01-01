@@ -12,6 +12,7 @@ during a short ERP hiccup. Dead and rejected orders count as late: they are not 
 | `OrderSyncBudgetBurnFast` | More than 14% of orders are late: the month's budget is gone in two days | [Orders are piling up](#orders-are-piling-up-in-pending) |
 | `OrderSyncBudgetBurnSlow` | More than 6% of orders are late, for hours | [Orders are piling up](#orders-are-piling-up-in-pending) |
 | `OrderSyncSLONotMeasured` | No numbers, so the other two cannot fire | [The SLO is not measured](#the-slo-is-not-measured) |
+| `OrderSyncAPIDown` | Nobody can submit orders | [The API is down](#the-api-is-down) |
 
 Nothing is lost while you read: orders wait in the database. During a total ERP outage the page comes
 about 16 minutes after it began, 5 of which are the time an order has.
@@ -60,8 +61,9 @@ opsctl queue-stats              # MAYBE IN ERP, STATUS, REASON
 
 | The log's `error` | Cause | Do |
 |---|---|---|
-| `ERP answered 500`, `503` | The ERP is failing | Tell the customer. Do not restart anything |
+| `ERP answered 500`, `503`, `429` | The ERP is failing or overloaded | Tell the customer. Do not restart anything |
 | `connection refused`, `no such host`, `Client.Timeout` | Not reachable, or too slow | Same. Also check `ERP_BASE_URL` and the network |
+| `EOF`, `connection reset by peer`, `ERP answered 502`, `504` | It broke off while it had the order | Same. It may have booked some: these become "maybe", and a bulk replay leaves them out |
 | `ERP answered 401`, `403`, `404` | Our credentials or address | Correct the setting, it restarts the workers |
 | `ERP answered 400`, `422`, jobs are `failed` | It rejects the orders | After a release: [roll back](#roll-back). Otherwise the order data is wrong |
 
@@ -149,7 +151,9 @@ Do not replay while a release is rolling out: old workers do not record a "maybe
 4. What a customer sees: `curl http://127.0.0.1:8080/orders/ord_123/sync`. The detailed error is not
    in there on purpose.
 
-`order has not been submitted for sync` means that it never got this far: look for its id in the API log.
+`order has not been submitted for sync` means that no job was created. The API log has every
+attempt to submit it, `docker compose logs api | grep ord_123`, and the `status` says why: 404 unknown
+order, 409 not confirmed, 422 not valid, 500 our fault. No line: the request never reached us.
 
 ## The SLO is not measured
 
@@ -159,6 +163,16 @@ Prometheus gets no numbers about late orders. Assume orders are affected until y
    down. Check `docker compose ps` and the logs.
 2. Targets up: the processes run but cannot read the database. They log `"queue stats unavailable"`
    with the error. Continue with [step 4](#4-is-the-database-slow).
+
+## The API is down
+
+Orders already submitted still go out, if workers are up. New ones are refused.
+
+1. `docker compose ps api`, `docker compose logs --tail 50 api`. On AWS: `aws ecs describe-services
+   --cluster <name> --services <name>-api`, and the log group `/ecs/<name>-api`.
+2. `"api stopped"` with an `error` says what is wrong, mostly a setting or the database. If workers are
+   down too, continue with [step 4](#4-is-the-database-slow).
+3. It began with a release: [roll back](#roll-back).
 
 ## Roll back
 

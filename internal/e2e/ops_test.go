@@ -56,7 +56,7 @@ func TestReplayOfABookedOrderIsRefused(t *testing.T) {
 	if _, err := s.ops().PlanReplay(t.Context(), "late", ""); err != domain.ErrOutcomeUnknown {
 		t.Fatalf("replay: %v, want it refused", err)
 	}
-	job, err := s.ops().PlanMarkSynced(t.Context(), "late")
+	job, err := s.ops().PlanMarkSynced(t.Context(), "late", "")
 	if err != nil {
 		t.Fatal(err)
 	}

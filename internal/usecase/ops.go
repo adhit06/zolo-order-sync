@@ -20,9 +20,10 @@ type OpsRepo interface {
 	// Inspect returns domain.ErrJobNotFound if the order was never submitted.
 	Inspect(ctx context.Context, orderID string) (domain.JobDetail, error)
 	Overview(ctx context.Context) (domain.QueueOverview, error)
-	// FindReplayable returns dead and failed jobs the ERP does not have. The ones
-	// that changed last come last: jobs that fail again cannot block the others.
-	FindReplayable(ctx context.Context, f domain.ReplayFilter, limit int) ([]domain.JobDetail, LeftOut, error)
+	// FindReplayable returns dead and failed jobs the ERP does not have, those
+	// that come after the given one or, with nil, from the start. The ones that
+	// changed last come last: jobs that fail again cannot block the others.
+	FindReplayable(ctx context.Context, f domain.ReplayFilter, after *domain.JobDetail, limit int) ([]domain.JobDetail, LeftOut, error)
 	// Replay queues the job again with a fresh retry budget.
 	Replay(ctx context.Context, job domain.JobDetail, payload json.RawMessage, by string) error
 	MarkSynced(ctx context.Context, job domain.JobDetail, erpReference, by string) error
@@ -132,27 +133,44 @@ func (o Ops) PlanBulkReplay(ctx context.Context, f domain.ReplayFilter) (BulkPla
 	if f == (domain.ReplayFilter{}) {
 		return BulkPlan{}, errors.New("a bulk replay needs a tenant or an error to select by")
 	}
-	jobs, leftOut, err := o.Jobs.FindReplayable(ctx, f, BulkLimit)
-	if err != nil {
-		return BulkPlan{}, err
-	}
-	bulk := BulkPlan{Invalid: map[string]error{}, LeftOut: leftOut}
-	for _, job := range jobs {
-		if err := job.CheckReplay(false); err != nil {
-			return BulkPlan{}, fmt.Errorf("%s: %w", job.OrderID, err)
-		}
-		p, err := o.plan(ctx, job)
-		var invalid *domain.ValidationError
-		switch {
-		case errors.As(err, &invalid), errors.Is(err, domain.ErrOrderNotConfirmed):
-			bulk.Invalid[job.OrderID] = err
-		case err != nil:
+	bulk := BulkPlan{Invalid: map[string]error{}}
+	var last *domain.JobDetail
+	// Invalid orders stay where they are in the line, so go on past them.
+	for len(bulk.Plans) < BulkLimit {
+		limit := BulkLimit - len(bulk.Plans)
+		jobs, leftOut, err := o.Jobs.FindReplayable(ctx, f, last, limit)
+		if err != nil {
 			return BulkPlan{}, err
-		default:
-			bulk.Plans = append(bulk.Plans, p)
 		}
+		bulk.LeftOut = leftOut
+		for _, job := range jobs {
+			if err := o.addTo(ctx, &bulk, job); err != nil {
+				return BulkPlan{}, fmt.Errorf("%s: %w", job.OrderID, err)
+			}
+		}
+		if len(jobs) < limit {
+			break
+		}
+		last = &jobs[len(jobs)-1]
 	}
 	return bulk, nil
+}
+
+func (o Ops) addTo(ctx context.Context, bulk *BulkPlan, job domain.JobDetail) error {
+	if err := job.CheckReplay(false); err != nil {
+		return err
+	}
+	p, err := o.plan(ctx, job)
+	var invalid *domain.ValidationError
+	switch {
+	case errors.As(err, &invalid), errors.Is(err, domain.ErrOrderNotConfirmed):
+		bulk.Invalid[job.OrderID] = err
+	case err != nil:
+		return err
+	default:
+		bulk.Plans = append(bulk.Plans, p)
+	}
+	return nil
 }
 
 // BulkReplay carries out a plan, or nothing if it is not the one the operator
@@ -176,13 +194,21 @@ func (o Ops) BulkReplay(ctx context.Context, b BulkPlan, d Decision) (done int, 
 	return done, changed, nil
 }
 
-// PlanMarkSynced checks that the job may be closed without sending it.
-func (o Ops) PlanMarkSynced(ctx context.Context, orderID string) (domain.JobDetail, error) {
+// PlanMarkSynced checks that the job may be closed without sending it. seen is
+// empty, or the code of the job as it was when the operator found the order in
+// the ERP.
+func (o Ops) PlanMarkSynced(ctx context.Context, orderID, seen string) (domain.JobDetail, error) {
 	job, err := o.Jobs.Inspect(ctx, orderID)
 	if err != nil {
 		return domain.JobDetail{}, err
 	}
-	return job, job.CheckSettled()
+	if err := job.CheckSettled(); err != nil {
+		return domain.JobDetail{}, err
+	}
+	if seen != "" && seen != domain.SeenCode(job) {
+		return domain.JobDetail{}, domain.ErrJobChanged
+	}
+	return job, nil
 }
 
 // MarkSynced closes a job whose order turned out to be in the ERP.

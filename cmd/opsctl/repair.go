@@ -167,7 +167,7 @@ func markSynced(ctx context.Context, args []string, out io.Writer) error {
 	}
 	defer pool.Close()
 	ops := newOps(pool)
-	job, err := ops.PlanMarkSynced(ctx, ids[0])
+	job, err := ops.PlanMarkSynced(ctx, ids[0], d.Seen)
 	if err != nil {
 		return err
 	}

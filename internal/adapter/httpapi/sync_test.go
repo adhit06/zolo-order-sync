@@ -1,8 +1,10 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -67,6 +69,20 @@ func TestInvalidOrderIsUnprocessable(t *testing.T) {
 }
 
 // The repositories are nil: reaching them would panic into a 500.
+// The runbook looks here for orders that were never accepted.
+func TestRefusedOrdersAreLoggedWithTheirID(t *testing.T) {
+	var log bytes.Buffer
+	previous := slog.Default()
+	t.Cleanup(func() { slog.SetDefault(previous) })
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&log, nil)))
+
+	router := httpapi.NewRouter(usecase.Sync{Orders: badOrder{}, Jobs: noJobs{}}, brokenDB{}, nil)
+	router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/orders/shop%3A1/sync", nil))
+	if line := log.String(); !strings.Contains(line, `"order_id":"shop:1"`) || !strings.Contains(line, `"status":422`) {
+		t.Errorf("logged %s", line)
+	}
+}
+
 func TestUnusableOrderIDIsNotFound(t *testing.T) {
 	router := httpapi.NewRouter(usecase.Sync{}, brokenDB{}, nil)
 	for _, method := range []string{http.MethodPost, http.MethodGet} {

@@ -171,6 +171,7 @@ func TestALookInTheERPExpires(t *testing.T) {
 	}
 	c.refused("changed in the meantime", "replay", "maybe", "--erp-checked", "--seen", ana) // or it would print a fresh code
 	c.refused("changed in the meantime", "replay", "maybe", "--erp-checked", "--seen", ana, "--execute", "--by", "ana")
+	c.refused("changed in the meantime", "mark-synced", "maybe", "--erp-reference", "R", "--seen", ana)
 	c.refused("changed in the meantime", "mark-synced", "maybe", "--erp-reference", "R", "--seen", ana, "--execute", "--by", "ana")
 }
 
@@ -194,6 +195,19 @@ func TestBulkReplayReachesEveryJob(t *testing.T) {
 	var never int
 	if err := c.pool.QueryRow(t.Context(), `SELECT count(*) FROM sync_jobs WHERE replayed_at IS NULL`).Scan(&never); err != nil || never != 0 {
 		t.Errorf("%d jobs never got a turn, %v", never, err)
+	}
+}
+
+// Orders that are not valid are never sent, so they stay at the head of the line.
+func TestBulkReplayGetsPastInvalidOrders(t *testing.T) {
+	c := newConsole(t)
+	testsupport.LoadJobs(t, c.pool, 0, usecase.BulkLimit+20)
+	if _, err := c.pool.Exec(t.Context(), `UPDATE sync_jobs SET status = 'dead', last_error = 'down', erp_outcome_unknown = false;
+		UPDATE orders SET payload = payload || '{"items": []}' WHERE order_id IN (SELECT order_id FROM sync_jobs ORDER BY id LIMIT 105)`); err != nil {
+		t.Fatal(err)
+	}
+	if out := c.ok("15 jobs would be sent", "replay", "--error", "down"); strings.Contains(out, "next round") {
+		t.Errorf("nothing is left for a next round:\n%s", out)
 	}
 }
 

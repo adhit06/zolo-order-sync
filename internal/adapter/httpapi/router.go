@@ -57,9 +57,11 @@ func requestLog(next echo.HandlerFunc) echo.HandlerFunc {
 		if err := next(c); err != nil {
 			c.Error(err) // writes the response, so the status below is final
 		}
+		id, _ := orderID(c) // empty if nobody could have such an order
 		slog.InfoContext(c.Request().Context(), "request",
 			"method", c.Request().Method,
 			"route", c.Path(), // the route, not the raw URL
+			"order_id", id,
 			"status", c.Response().Status,
 			"duration_ms", time.Since(start).Milliseconds())
 		return nil

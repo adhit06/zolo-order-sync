@@ -62,3 +62,16 @@ groups:
             Processes that answer a scrape: {{ with query "sum(up)" }}{{ . | first | value }}{{ else }}0{{ end }}.
             None: the services are down, or Prometheus cannot reach them. Some: they are up, but cannot read the database.
           runbook_url: https://github.com/adhit06/zolo-order-sync/blob/main/RUNBOOK.md#the-slo-is-not-measured
+
+      # Without the API no order is submitted, so none can be late either: the
+      # SLO looks perfect while nobody can work.
+      - alert: OrderSyncAPIDown
+        expr: absent(up{job="api"} == 1)
+        for: 5m
+        labels: *page
+        annotations:
+          summary: No order can be submitted, the API does not answer
+          description: |
+            Workers up: {{ with query "sum(up{job='worker'})" }}{{ . | first | value }}{{ else }}0{{ end }}.
+            None: probably the database or the network. Some: only the API is broken, mostly by a release or a setting.
+          runbook_url: https://github.com/adhit06/zolo-order-sync/blob/main/RUNBOOK.md#the-api-is-down

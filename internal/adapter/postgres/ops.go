@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -75,10 +76,17 @@ const replayable = `WHERE status IN ('dead', 'failed')
 	AND ($1 = '' OR tenant_id = $1)
 	AND ($2 = '' OR strpos(COALESCE(last_error, ''), $2) > 0 OR strpos(COALESCE(error_detail, ''), $2) > 0) `
 
-func (o Ops) FindReplayable(ctx context.Context, f domain.ReplayFilter, limit int) ([]domain.JobDetail, usecase.LeftOut, error) {
+func (o Ops) FindReplayable(ctx context.Context, f domain.ReplayFilter, after *domain.JobDetail, limit int) ([]domain.JobDetail, usecase.LeftOut, error) {
 	var left usecase.LeftOut
-	rows, err := o.Pool.Query(ctx, selectDetail+replayable+`AND NOT erp_outcome_unknown ORDER BY updated_at, id LIMIT $3`,
-		f.TenantID, f.Error, limit)
+	// NULL compares as "not after", so the first page asks for it separately.
+	var afterTime *time.Time
+	var afterID string
+	if after != nil {
+		afterTime, afterID = &after.UpdatedAt, after.OrderID
+	}
+	const isAfter = `($3::timestamptz IS NULL OR (updated_at, order_id) > ($3, $4::text))`
+	rows, err := o.Pool.Query(ctx, selectDetail+replayable+`AND NOT erp_outcome_unknown AND `+isAfter+`
+		ORDER BY updated_at, order_id LIMIT $5`, f.TenantID, f.Error, afterTime, afterID, limit)
 	if err != nil {
 		return nil, left, fmt.Errorf("find jobs: %w", err)
 	}
@@ -87,8 +95,9 @@ func (o Ops) FindReplayable(ctx context.Context, f domain.ReplayFilter, limit in
 		return nil, left, fmt.Errorf("find jobs: %w", err)
 	}
 	var known int
-	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE erp_outcome_unknown), count(*) FILTER (WHERE NOT erp_outcome_unknown)
-		FROM sync_jobs `+replayable, f.TenantID, f.Error).Scan(&left.Unknown, &known); err != nil {
+	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE erp_outcome_unknown), 
+			count(*) FILTER (WHERE NOT erp_outcome_unknown AND `+isAfter+`)
+		FROM sync_jobs `+replayable, f.TenantID, f.Error, afterTime, afterID).Scan(&left.Unknown, &known); err != nil {
 		return nil, left, fmt.Errorf("find jobs: %w", err)
 	}
 	left.OverLimit = max(0, known-len(jobs))
