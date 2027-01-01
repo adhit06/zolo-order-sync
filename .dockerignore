@@ -1,4 +1,5 @@
 .git
 *.md
 infra
+ops
 mock-erp

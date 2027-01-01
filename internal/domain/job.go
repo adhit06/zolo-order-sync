@@ -29,4 +29,15 @@ type Job struct {
 type QueueStats struct {
 	Jobs      map[Status]int
 	OldestAge time.Duration // of pending and in-flight jobs
+	// Orders whose SyncTarget ran out during the last SyncWindow, and how many
+	// of them were not in the ERP by then.
+	Due, Late int
 }
+
+// The promise to customers, see RUNBOOK.md: 99% of orders reach the ERP within
+// SyncTarget of being submitted. The alerts in ops/prometheus measure it, and
+// count on SyncWindow.
+const (
+	SyncTarget = 5 * time.Minute
+	SyncWindow = 5 * time.Minute
+)

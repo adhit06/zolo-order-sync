@@ -1,0 +1,170 @@
+# Made-up incidents. 20 orders arrive per minute, so 100 are due at any time.
+# Times in comments count from the start of the trouble.
+rule_files: [rules.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: "the ERP goes down after an hour and comes back after 20 minutes"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 100x600
+      - series: order_sync_late_orders{job="api"}
+        values: 0x260 5+5x19 100x59 95-5x19 0x240
+      - series: up{job="worker", instance="1"}
+        values: 1x600
+      - series: up{job="worker", instance="2"}
+        values: 1x600
+      - series: order_sync_jobs_dispatched_total{tenant="a"}
+        values: 0+10x600
+      - series: order_sync_job_retries_total{tenant="a"}
+        values: 0+10x600
+      - series: order_sync_queue_jobs{status="pending"}
+        values: 400x600
+      - series: order_sync_queue_jobs{status="dead"}
+        values: 3x600
+      - series: order_sync_queue_jobs{status="failed"}
+        values: 1x600
+      - series: order_sync_oldest_pending_job_age_seconds
+        values: 1200x600
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 75m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 77m
+        exp_samples: [{value: 1}]
+      - expr: 'count(ALERTS{alertname="OrderSyncSLONotMeasured", alertstate="firing"}) or vector(0)'
+        eval_time: 77m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 98m
+        exp_samples: [{value: 0}]
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: OrderSyncBudgetBurnFast
+        exp_alerts:
+          - exp_labels: {severity: page}
+            exp_annotations:
+              summary: 21.04% of orders do not reach the ERP within 5 minutes (at most 1% may)
+              description: |
+                Workers up: 2.
+                Attempts per minute: 40.0, of which to be retried: 40.0.
+                Waiting: 400, the oldest for 20m 0s. Dead: 3. Rejected: 1.
+                No workers up: they crash or cannot start. Most attempts to be retried: the ERP is down or slow.
+                Few attempts although many wait: workers hang, or the database is slow. Many rejected: a bad release or bad order data.
+              runbook_url: https://github.com/adhit06/zolo-order-sync/blob/main/RUNBOOK.md#orders-are-piling-up-in-pending
+
+  - name: "every worker is dead and only the API reports"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 100x480
+      - series: order_sync_late_orders{job="api"}
+        values: 0x260 5+5x19 100x200
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 77m
+        exp_samples: [{value: 1}]
+
+  - name: "a tenth of the orders is late, for hours"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 100x3000
+      - series: order_sync_late_orders{job="api"}
+        values: 0x1440 10x1560
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 720m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 540m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 580m
+        exp_samples: [{value: 1}]
+
+  - name: "half a percent is late, which the budget allows"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 200x1500
+      - series: order_sync_late_orders{job="api"}
+        values: 1x1500
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 370m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 370m
+        exp_samples: [{value: 0}]
+
+  - name: "no orders at all"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 0x1500
+      - series: order_sync_late_orders{job="api"}
+        values: 0x1500
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 370m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 370m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncSLONotMeasured", alertstate="firing"}) or vector(0)'
+        eval_time: 370m
+        exp_samples: [{value: 0}]
+
+  - name: "one late order on a quiet night"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 0x100 1x19 0x200
+      - series: order_sync_late_orders{job="api"}
+        values: 0x100 1x19 0x200
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 27m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnSlow", alertstate="firing"}) or vector(0)'
+        eval_time: 27m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 30m
+        exp_samples: [{value: 0}]
+
+  - name: "two processes report the same late orders, which count once"
+    interval: 15s
+    input_series:
+      - series: order_sync_due_orders{job="api"}
+        values: 100x400
+      - series: order_sync_due_orders{job="worker"}
+        values: 100x400
+      - series: order_sync_late_orders{job="api"}
+        values: 10x400
+      - series: order_sync_late_orders{job="worker"}
+        values: 10x400
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncBudgetBurnFast", alertstate="firing"}) or vector(0)'
+        eval_time: 70m
+        exp_samples: [{value: 0}]
+
+  - name: "the database is down: processes answer, the gauges are gone"
+    interval: 15s
+    input_series:
+      - series: up{job="api"}
+        values: 1x200
+      - series: order_sync_due_orders{job="api"}
+        values: 100x40 stale
+      - series: order_sync_late_orders{job="api"}
+        values: 0x40 stale
+    promql_expr_test:
+      - expr: 'count(ALERTS{alertname="OrderSyncSLONotMeasured", alertstate="firing"}) or vector(0)'
+        eval_time: 14m
+        exp_samples: [{value: 0}]
+      - expr: 'count(ALERTS{alertname="OrderSyncSLONotMeasured", alertstate="firing"}) or vector(0)'
+        eval_time: 16m
+        exp_samples: [{value: 1}]

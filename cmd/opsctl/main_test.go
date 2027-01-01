@@ -169,6 +169,7 @@ func TestALookInTheERPExpires(t *testing.T) {
 	if _, err := c.pool.Exec(t.Context(), `UPDATE sync_jobs SET status = 'dead', erp_outcome_unknown = true, updated_at = clock_timestamp()`); err != nil {
 		t.Fatal(err)
 	}
+	c.refused("changed in the meantime", "replay", "maybe", "--erp-checked", "--seen", ana) // or it would print a fresh code
 	c.refused("changed in the meantime", "replay", "maybe", "--erp-checked", "--seen", ana, "--execute", "--by", "ana")
 	c.refused("changed in the meantime", "mark-synced", "maybe", "--erp-reference", "R", "--seen", ana, "--execute", "--by", "ana")
 }

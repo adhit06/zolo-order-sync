@@ -44,3 +44,10 @@ explain:
 tofu-check:
 	./infra/check-guardrails.sh
 	cd infra && tofu fmt -check -recursive && tofu init -backend=false -input=false && tofu validate && tofu test
+
+# The alert rules, tried on made-up incidents. With a local promtool:
+#   make alert-check PROMTOOL=promtool
+PROMTOOL ?= $(COMPOSE) run --rm --no-deps -w /etc/prometheus --entrypoint promtool prometheus
+.PHONY: alert-check
+alert-check:
+	cd ops/prometheus && $(PROMTOOL) check config prometheus.yml && $(PROMTOOL) test rules rules_test.yml

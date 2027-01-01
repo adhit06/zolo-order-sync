@@ -16,15 +16,15 @@ breakdown** of what the exercise still asks for, and may differ from the origina
 | 8 | Online migration under load, backfill, claim query plan | 3b, 3c | `27a57f7` | Done, explanation in DECISIONS.md open |
 | - | Clean-up, audit and independent review of slices 1-8 | | `0a6f4ad` onwards | Done |
 | 9 | Ops CLI: `queue-stats`, `inspect`, guarded `replay` and `mark-synced`, and a task definition to run it on AWS | 3g | `0004_replay.sql`, `cmd/opsctl/` | Done |
-| 10 | SLO, burn-rate alert as code, Prometheus in compose, `RUNBOOK.md` | 3e | | Next |
-| 11 | `make chaos` and `GAMEDAY.md` | 3f | | Open |
+| 10 | SLO, burn-rate alert as code, Prometheus in compose, `RUNBOOK.md` | 3e | `ops/prometheus/`, `0005_created_index.sql` | Done, proven locally only |
+| 11 | `make chaos` and `GAMEDAY.md` | 3f | | Next |
 | 12 | `DECISIONS.md` | Deliverables | | Open, headings only |
 | 13 | `README.md` with screenshots, `ROADMAP.md`, production approval, final check | General instructions, 3d | | Open |
 
 The order matters: the game day (11) uses the ops CLI (9), the alert and the runbook (10), and
 `DECISIONS.md` (12) reports what it found. The MCP server, a stretch goal, is proposed as a cut.
 
-## Where to find slices 1-9
+## Where to find slices 1-10
 
 1. `cmd/`, `internal/adapter/postgres/migrate.go` (advisory lock), `migrations/0001_init.sql`, `compose.yaml`
 2. `internal/adapter/httpapi/`, `internal/usecase/enqueue.go`, `internal/adapter/postgres/jobs.go` (`UNIQUE (order_id)`)
@@ -35,10 +35,15 @@ The order matters: the game day (11) uses the ops CLI (9), the alert and the run
 7. `.github/workflows/ci.yml`
 8. `migrations/0002` and `0003`, `internal/adapter/postgres/backfill.go`, `internal/e2e/migrate_load_test.go`, `docs/explain-claim.txt`
 9. `cmd/opsctl/`, `internal/usecase/ops.go`, `internal/domain/ops.go`, `internal/adapter/postgres/ops.go`, `migrations/0004`, `module "ops"` in `infra/services.tf`
+10. `ops/prometheus/` (rules and made-up incidents), `internal/adapter/postgres/stats.go`, `internal/adapter/metrics/`, `RUNBOOK.md`
 
 ## Found on the way, to handle later
 
-- **10:** nothing scrapes `/metrics` on AWS, so a Prometheus alert is proven locally only.
+- **11:** to measure: how long after the ERP went down the page comes. The rules say about 16 minutes
+  for a total outage, and a 10 minute outage may not page at all.
+- **12:** to explain: nothing scrapes `/metrics` or receives traces on AWS, so the alert is proven
+  locally only; no Alertmanager delivers the page; no ticket for a slow burn over days.
+- **12:** to explain: rejected orders count as late, so bad order data from a customer can page.
 - **12:** to explain: an automatic retry relies on the ERP recognising the order id, a replay does
   not. It asks the operator to look in the ERP when an attempt ended without an answer. A `500` or
   `503` counts as "not booked", which is an assumption about the ERP.

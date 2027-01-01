@@ -1,0 +1,64 @@
+# The SLO: 99% of submitted orders reach the ERP within 5 minutes, over 30 days.
+# So 1% may be late: that is the budget. Why this one: RUNBOOK.md.
+#
+# The two gauges come from the database and are the same in every process. They
+# cover the orders whose 5 minutes ran out during the last 5 minutes, so every
+# order is counted the same number of times and the quotient of two averages is
+# the share of late orders. Counters of finished orders could not do this: while
+# the ERP is down no order finishes, and they stand still.
+groups:
+  - name: order-sync-slo
+    rules:
+      - record: order_sync:due_orders
+        expr: max(order_sync_due_orders)
+      - record: order_sync:late_orders
+        expr: max(order_sync_late_orders)
+
+      - record: order_sync:late_ratio:5m
+        expr: avg_over_time(order_sync:late_orders[5m]) / avg_over_time(order_sync:due_orders[5m])
+      - record: order_sync:late_ratio:30m
+        expr: avg_over_time(order_sync:late_orders[30m]) / avg_over_time(order_sync:due_orders[30m])
+      - record: order_sync:late_ratio:1h
+        expr: avg_over_time(order_sync:late_orders[1h]) / avg_over_time(order_sync:due_orders[1h])
+      - record: order_sync:late_ratio:6h
+        expr: avg_over_time(order_sync:late_orders[6h]) / avg_over_time(order_sync:due_orders[6h])
+
+      # The long window proves that it matters, the short one that it is still
+      # going on. The last line needs 5 late orders, or a single one on a quiet
+      # night would wake somebody: an order is seen in 300s / 15s = 20 samples.
+      - alert: OrderSyncBudgetBurnFast # 2% of the budget in one hour
+        expr: |
+          order_sync:late_ratio:1h > 14.4 * 0.01
+          and order_sync:late_ratio:5m > 14.4 * 0.01
+          and sum_over_time(order_sync:late_orders[1h]) / 20 >= 5
+        labels: &page
+          severity: page
+        annotations: &cause
+          summary: '{{ $value | humanizePercentage }} of orders do not reach the ERP within 5 minutes (at most 1% may)'
+          description: |
+            Workers up: {{ with query "sum(up{job='worker'})" }}{{ . | first | value }}{{ else }}0{{ end }}.
+            Attempts per minute: {{ with query "sum(rate(order_sync_jobs_dispatched_total[5m])) * 60" }}{{ . | first | value | printf "%.1f" }}{{ else }}0{{ end }}, of which to be retried: {{ with query "sum(rate(order_sync_job_retries_total[5m])) * 60" }}{{ . | first | value | printf "%.1f" }}{{ else }}0{{ end }}.
+            Waiting: {{ with query "max(order_sync_queue_jobs{status='pending'})" }}{{ . | first | value }}{{ else }}?{{ end }}, the oldest for {{ with query "max(order_sync_oldest_pending_job_age_seconds)" }}{{ . | first | value | humanizeDuration }}{{ else }}?{{ end }}. Dead: {{ with query "max(order_sync_queue_jobs{status='dead'})" }}{{ . | first | value }}{{ else }}?{{ end }}. Rejected: {{ with query "max(order_sync_queue_jobs{status='failed'})" }}{{ . | first | value }}{{ else }}?{{ end }}.
+            No workers up: they crash or cannot start. Most attempts to be retried: the ERP is down or slow.
+            Few attempts although many wait: workers hang, or the database is slow. Many rejected: a bad release or bad order data.
+          runbook_url: https://github.com/adhit06/zolo-order-sync/blob/main/RUNBOOK.md#orders-are-piling-up-in-pending
+
+      - alert: OrderSyncBudgetBurnSlow # 5% of the budget in six hours
+        expr: |
+          order_sync:late_ratio:6h > 6 * 0.01
+          and order_sync:late_ratio:30m > 6 * 0.01
+          and sum_over_time(order_sync:late_orders[6h]) / 20 >= 5
+        labels: *page
+        annotations: *cause
+
+      # Without the gauges the two alerts above are silent, whatever happens.
+      - alert: OrderSyncSLONotMeasured
+        expr: absent(order_sync:due_orders)
+        for: 5m
+        labels: *page
+        annotations:
+          summary: Nobody knows whether orders reach the ERP
+          description: |
+            Processes that answer a scrape: {{ with query "sum(up)" }}{{ . | first | value }}{{ else }}0{{ end }}.
+            None: the services are down, or Prometheus cannot reach them. Some: they are up, but cannot read the database.
+          runbook_url: https://github.com/adhit06/zolo-order-sync/blob/main/RUNBOOK.md#the-slo-is-not-measured

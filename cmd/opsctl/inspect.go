@@ -33,6 +33,7 @@ func queueStats(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fmt.Fprintf(w, "oldest waiting\t%s\n", v.OldestAge.Round(time.Second))
 	fmt.Fprintf(w, "expired leases\t%d\n", v.ExpiredLeases)
+	fmt.Fprintf(w, "late orders\t%d of the %d that were due in the last %.0f minutes\n", v.Late, v.Due, domain.SyncWindow.Minutes())
 	if len(v.Failures) > 0 {
 		fmt.Fprintln(w, "\nJOBS\tMAYBE IN ERP\tSTATUS\tTENANT\tREASON")
 		for _, f := range v.Failures {

@@ -49,6 +49,8 @@ jobs:
       - name: mock ERP tests
         run: npm test
         working-directory: mock-erp
+      - name: alert rules
+        run: make alert-check
       # The one command a newcomer runs: nothing built, nothing prepared.
       - name: compose up from nothing syncs an order
         run: |
@@ -60,6 +62,13 @@ jobs:
           done
           curl -fsS http://127.0.0.1:8080/orders/ord_998123/sync | grep '"status":"succeeded"'
           docker compose run --rm ops inspect ord_998123 | grep 'erp reference'
+          # Prometheus reaches the API and both workers, and the alerts have data.
+          for _ in $(seq 60); do
+            up=$(curl -fsS 'http://127.0.0.1:9090/api/v1/query?query=sum(up)%2Bcount(order_sync:due_orders)' || true)
+            grep -q '"4"\]' <<<"$up" && break
+            sleep 1
+          done
+          echo "$up"; grep -q '"4"\]' <<<"$up"
           docker compose down -v
       - name: integration tests (real Postgres and mock ERP, race detector)
         run: make test

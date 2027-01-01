@@ -149,3 +149,15 @@ code the model had just called safe:
   timeout hid the failed connection. Now the connection itself is observed.
 - The release would have started the migration task before its network rules existed.
 Each fix has a test, and each was broken on purpose to see that test fail.
+
+## Slice 10: SLO, alert, runbook
+- Claude Code wrote the metrics, the rules, their tests and the runbook.
+- The existing histogram of finished orders looked like the obvious source and was rejected: while
+  the ERP is down nothing finishes, so it stands still when it matters. Late orders are counted in
+  the database instead.
+- Where the model was wrong: it expected the page 14 minutes into an outage, the rule test said 16.
+  Its first runbook said retries go on for two hours with pauses of up to 10 minutes; the code says
+  some 20 minutes and 2 minutes. Somebody on call would have waited instead of replaying.
+- Checked: made-up incidents with `promtool`, and one live with the API, two workers and Prometheus.
+  For that one the windows were shortened and the orders made older in the database. The count of
+  late orders took 134 ms on a million jobs, and 2 ms with the new index.

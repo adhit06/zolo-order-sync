@@ -75,6 +75,8 @@ func (r *Recorder) Succeeded(tenant string, age time.Duration) {
 var (
 	depthDesc  = prometheus.NewDesc("order_sync_queue_jobs", "Unfinished jobs by status.", []string{"status"}, nil)
 	oldestDesc = prometheus.NewDesc("order_sync_oldest_pending_job_age_seconds", "Age of the oldest job still waiting or in flight.", nil, nil)
+	dueDesc    = prometheus.NewDesc("order_sync_due_orders", "Orders whose time to reach the ERP ran out in the last 5 minutes.", nil, nil)
+	lateDesc   = prometheus.NewDesc("order_sync_late_orders", "Of the due orders, those that had not reached the ERP in time.", nil, nil)
 )
 
 type queueCollector struct {
@@ -84,6 +86,8 @@ type queueCollector struct {
 func (c queueCollector) Describe(ch chan<- *prometheus.Desc) {
 	ch <- depthDesc
 	ch <- oldestDesc
+	ch <- dueDesc
+	ch <- lateDesc
 }
 
 // Collect reports nothing when the database is unreachable: a missing gauge is
@@ -100,4 +104,6 @@ func (c queueCollector) Collect(ch chan<- prometheus.Metric) {
 		ch <- prometheus.MustNewConstMetric(depthDesc, prometheus.GaugeValue, float64(s.Jobs[status]), string(status))
 	}
 	ch <- prometheus.MustNewConstMetric(oldestDesc, prometheus.GaugeValue, s.OldestAge.Seconds())
+	ch <- prometheus.MustNewConstMetric(dueDesc, prometheus.GaugeValue, float64(s.Due))
+	ch <- prometheus.MustNewConstMetric(lateDesc, prometheus.GaugeValue, float64(s.Late))
 }
