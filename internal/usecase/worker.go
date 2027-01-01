@@ -15,7 +15,6 @@ type Worker struct {
 	Dispatcher
 	Owner       string // shows in lease_owner
 	Concurrency int
-	Lease       time.Duration
 	Grace       time.Duration // how long in-flight jobs may finish on shutdown
 	Poll        time.Duration // idle wait
 	ReapEvery   time.Duration
@@ -139,10 +138,11 @@ func (w Worker) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			reapCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+			// Not cancelled by shutdown: we must learn which jobs were taken back.
+			reapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 			reaped, err := w.Queue.Reap(reapCtx)
 			cancel()
-			if err != nil && ctx.Err() == nil {
+			if err != nil {
 				slog.Error("reap failed", "error", err)
 			}
 			for _, r := range reaped {

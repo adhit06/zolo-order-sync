@@ -147,6 +147,8 @@ func TestOutcomesAreStored(t *testing.T) {
 
 	ok := claim("ok", 3)
 	check("ok", "succeeded ERP-1", queue.Succeed(ctx, ok, []byte(`{"erp_reference":"ERP-1"}`)))
+	// Valid JSON that Postgres cannot store. The order is booked all the same.
+	check("unstorable", "succeeded", queue.Succeed(ctx, claim("unstorable", 3), []byte(`{"note":"\u0000"}`)))
 	check("silent", "succeeded", queue.Succeed(ctx, claim("silent", 3), nil))
 
 	status, err := queue.Retry(ctx, claim("retry", 3), time.Hour, "busy", "bad bytes \x00 \xff")

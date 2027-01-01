@@ -218,7 +218,7 @@ func (s *system) startBinary(binary string, extra ...string) *worker {
 	w := &worker{cmd: exec.Command(binary), logs: &output{}, exited: make(chan error, 1)}
 	w.cmd.Env = append([]string{
 		"DATABASE_URL=" + s.dbURL, "ERP_BASE_URL=" + s.erp,
-		"ERP_TIMEOUT=2s", "DRAIN_GRACE=3s", "LEASE=8s",
+		"ERP_TIMEOUT=2s", "DRAIN_GRACE=3s", "LEASE=13s",
 		"HTTP_ADDR=127.0.0.1:0", // a free port, several workers run at once
 	}, extra...)
 	w.cmd.Stdout, w.cmd.Stderr = w.logs, w.logs

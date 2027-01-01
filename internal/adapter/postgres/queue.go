@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"order-sync/internal/domain"
@@ -75,11 +77,26 @@ func (q Queue) finish(ctx context.Context, c domain.Claim, set string, args ...a
 	return status, nil
 }
 
+// Succeed keeps what the ERP answered. If Postgres cannot store the answer, it
+// records the success without it: that the ERP has the order matters more.
 func (q Queue) Succeed(ctx context.Context, c domain.Claim, erpResponse []byte) error {
 	var response any // NULL when the ERP gave nothing readable
 	if erpResponse != nil {
 		response = string(erpResponse)
 	}
+	err := q.succeed(ctx, c, response)
+	var pgErr *pgconn.PgError
+	if response != nil && errors.As(err, &pgErr) && strings.HasPrefix(pgErr.Code, dataException) {
+		slog.WarnContext(ctx, "could not store the ERP answer", "order_id", c.OrderID, "error", err)
+		err = q.succeed(ctx, c, nil)
+	}
+	return err
+}
+
+// dataException is the SQLSTATE class for values a type cannot hold.
+const dataException = "22"
+
+func (q Queue) succeed(ctx context.Context, c domain.Claim, response any) error {
 	_, err := q.finish(ctx, c,
 		`status = 'succeeded', erp_response = $3::jsonb, last_error = NULL, error_detail = NULL,
 		erp_reference = COALESCE($3::jsonb->>'erp_reference', '')`,
