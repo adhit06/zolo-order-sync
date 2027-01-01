@@ -55,7 +55,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer flushTraces(flush)
+	defer flush()
 
 	orders := postgres.Orders{Pool: pool}
 	if cfg.SeedOrders {
@@ -85,13 +85,4 @@ func run() error {
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	return e.Shutdown(shutdownCtx)
-}
-
-// flushTraces exports the last spans. Losing them must not block shutdown.
-func flushTraces(flush func(context.Context) error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := flush(ctx); err != nil {
-		slog.Warn("could not flush traces", "error", err)
-	}
 }
