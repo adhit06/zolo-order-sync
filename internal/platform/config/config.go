@@ -43,9 +43,9 @@ type Worker struct {
 	StopTimeout time.Duration // how long the orchestrator waits before SIGKILL
 }
 
-// writeMargin is what a drain needs after the grace period to record results.
+// What a drain needs after the grace period.
 const (
-	writeMargin = 5 * time.Second
+	writeMargin = 5 * time.Second // recording the results
 	flushMargin = 3 * time.Second // exporting the last traces
 )
 

@@ -38,22 +38,13 @@ const noTxMarker = "-- no-transaction"
 // Migrate applies pending migrations. It is safe to call from several
 // processes at once: one applies, the others wait and then find nothing to do.
 func Migrate(ctx context.Context, databaseURL string, password PasswordFunc) error {
-	// A dedicated connection, because the advisory lock belongs to the session.
-	// Closing it releases the lock, also if this process dies.
 	// Bounds connecting and waiting for the lock, not the migrations themselves:
 	// a process that cannot start must fail loudly.
 	startCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cfg, err := pgx.ParseConfig(databaseURL)
+	conn, err := connect(startCtx, databaseURL, password)
 	if err != nil {
-		return fmt.Errorf("database url: %w", err)
-	}
-	if err := password.apply(startCtx, cfg); err != nil {
-		return fmt.Errorf("database password: %w", err)
-	}
-	conn, err := pgx.ConnectConfig(startCtx, cfg)
-	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return err
 	}
 	defer conn.Close(context.Background())
 
@@ -85,6 +76,23 @@ func Migrate(ctx context.Context, databaseURL string, password PasswordFunc) err
 		}
 	}
 	return nil
+}
+
+// connect opens a dedicated connection, because the advisory lock belongs to
+// the session. Closing it releases the lock, also if this process dies.
+func connect(ctx context.Context, databaseURL string, password PasswordFunc) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("database url: %w", err)
+	}
+	if err := password.apply(ctx, cfg); err != nil {
+		return nil, fmt.Errorf("database password: %w", err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	return conn, nil
 }
 
 // lock polls instead of blocking in pg_advisory_lock. A blocked call is a
