@@ -78,11 +78,15 @@ func TestShutdownWaitsThenReleases(t *testing.T) {
 // reapOnce is stopped while the database is taking back a job.
 type reapOnce struct {
 	oneJob
-	stop context.CancelFunc
+	stop  context.CancelFunc
+	calls int
 }
 
 func (q *reapOnce) Reap(ctx context.Context) ([]domain.Reaped, error) {
 	q.stop()
+	if q.calls++; q.calls > 1 { // a tick may still win against the stop signal
+		return nil, nil
+	}
 	time.Sleep(20 * time.Millisecond)
 	if ctx.Err() != nil { // the update may be committed, but we never learn what it did
 		return nil, ctx.Err()

@@ -136,3 +136,5 @@ Notes are added per slice while working, not reconstructed at the end.
 - Cost of the new age calculation: queue statistics with a million pending jobs take 490 ms instead
   of 85 ms, because the index no longer holds all it needs. Accepted, the limit is 2 s.
 - Cut: the MCP server.
+- The new claim query broke the migration load test, whose probe ran it before the migration. The
+  model pushed before it had read that result; the probe now uses only the first schema.
