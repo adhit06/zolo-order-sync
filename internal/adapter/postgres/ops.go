@@ -1,0 +1,124 @@
+package postgres
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"order-sync/internal/domain"
+)
+
+// Ops is the operator's side of sync_jobs.
+type Ops struct{ Pool *pgxpool.Pool }
+
+const selectDetail = `
+	SELECT order_id, tenant_id, status, attempts, max_attempts, COALESCE(last_error, ''), updated_at,
+		COALESCE(error_detail, ''), COALESCE(trace_context, ''), erp_reference, erp_outcome_unknown, payload,
+		created_at, run_after, COALESCE(lease_owner, ''), lease_until, replayed_at, COALESCE(replayed_by, '')
+	FROM sync_jobs `
+
+func scanDetail(row pgx.CollectableRow) (domain.JobDetail, error) {
+	var d domain.JobDetail
+	var traceContext string
+	err := row.Scan(&d.OrderID, &d.TenantID, &d.Status, &d.Attempts, &d.MaxAttempts, &d.LastError, &d.UpdatedAt,
+		&d.ErrorDetail, &traceContext, &d.ERPReference, &d.OutcomeUnknown, &d.Payload,
+		&d.CreatedAt, &d.RunAfter, &d.LeaseOwner, &d.LeaseUntil, &d.ReplayedAt, &d.ReplayedBy)
+	d.TraceID = domain.TraceIDOf(traceContext)
+	return d, err
+}
+
+func (o Ops) Inspect(ctx context.Context, orderID string) (domain.JobDetail, error) {
+	rows, err := o.Pool.Query(ctx, selectDetail+`WHERE order_id = $1`, orderID)
+	if err != nil {
+		return domain.JobDetail{}, fmt.Errorf("inspect: %w", err)
+	}
+	d, err := pgx.CollectExactlyOneRow(rows, scanDetail)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return domain.JobDetail{}, domain.ErrJobNotFound
+	}
+	if err != nil {
+		return domain.JobDetail{}, fmt.Errorf("inspect: %w", err)
+	}
+	return d, nil
+}
+
+func (o Ops) Overview(ctx context.Context) (domain.QueueOverview, error) {
+	var v domain.QueueOverview
+	var err error
+	if v.QueueStats, err = Queue(o).Stats(ctx); err != nil {
+		return v, err
+	}
+	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM sync_jobs
+		WHERE status = 'in_flight' AND lease_until < now()`).Scan(&v.ExpiredLeases); err != nil {
+		return v, fmt.Errorf("expired leases: %w", err)
+	}
+	rows, err := o.Pool.Query(ctx, `
+		SELECT tenant_id, status, COALESCE(last_error, ''), count(*), count(*) FILTER (WHERE erp_outcome_unknown)
+		FROM sync_jobs WHERE status IN ('dead', 'failed')
+		GROUP BY 1, 2, 3 ORDER BY count(*) DESC, 1, 2, 3 LIMIT 20`)
+	if err != nil {
+		return v, fmt.Errorf("failures: %w", err)
+	}
+	if v.Failures, err = pgx.CollectRows(rows, pgx.RowToStructByPos[domain.FailureGroup]); err != nil {
+		return v, fmt.Errorf("failures: %w", err)
+	}
+	return v, nil
+}
+
+// strpos, not LIKE: an operator pastes error text, which may hold % or _.
+const replayable = `WHERE status IN ('dead', 'failed')
+	AND ($1 = '' OR tenant_id = $1)
+	AND ($2 = '' OR strpos(COALESCE(last_error, ''), $2) > 0 OR strpos(COALESCE(error_detail, ''), $2) > 0) `
+
+func (o Ops) FindReplayable(ctx context.Context, f domain.ReplayFilter, limit int) ([]domain.JobDetail, int, error) {
+	rows, err := o.Pool.Query(ctx, selectDetail+replayable+`AND NOT erp_outcome_unknown ORDER BY id LIMIT $3`,
+		f.TenantID, f.Error, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find jobs: %w", err)
+	}
+	jobs, err := pgx.CollectRows(rows, scanDetail)
+	if err != nil {
+		return nil, 0, fmt.Errorf("find jobs: %w", err)
+	}
+	var unknown int
+	if err := o.Pool.QueryRow(ctx, `SELECT count(*) FROM sync_jobs `+replayable+`AND erp_outcome_unknown`,
+		f.TenantID, f.Error).Scan(&unknown); err != nil {
+		return nil, 0, fmt.Errorf("find jobs: %w", err)
+	}
+	return jobs, unknown, nil
+}
+
+// decide updates a job only if it is still exactly as the operator saw it. Two
+// operators, or one who pressed twice, cannot both succeed.
+func (o Ops) decide(ctx context.Context, job domain.JobDetail, set string, args ...any) error {
+	tag, err := o.Pool.Exec(ctx, `UPDATE sync_jobs SET `+set+`, updated_at = now()
+		WHERE order_id = $1 AND updated_at = $2 AND status IN ('dead', 'failed')`,
+		append([]any{job.OrderID, job.UpdatedAt}, args...)...)
+	if err != nil {
+		return fmt.Errorf("update job: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return domain.ErrJobChanged
+	}
+	return nil
+}
+
+// The last error stays readable in error_detail until the next outcome.
+func (o Ops) Replay(ctx context.Context, job domain.JobDetail, payload json.RawMessage, by string) error {
+	return o.decide(ctx, job, `
+		status = 'pending', payload = $3, attempts = 0, max_attempts = $4, run_after = now(),
+		last_error = NULL, error_detail = left('replayed by ' || $5::text || ', was: ' || COALESCE(error_detail, ''), 2000),
+		erp_outcome_unknown = false, replayed_at = now(), replayed_by = $5::text`,
+		payload, domain.MaxAttempts, clean(by))
+}
+
+func (o Ops) MarkSynced(ctx context.Context, job domain.JobDetail, erpReference, by string) error {
+	return o.decide(ctx, job, `
+		status = 'succeeded', erp_reference = $3, erp_outcome_unknown = false, last_error = NULL,
+		error_detail = left('found in the ERP by ' || $4::text || ', was: ' || COALESCE(error_detail, ''), 2000)`,
+		clean(erpReference), clean(by))
+}

@@ -51,6 +51,14 @@ services:
     # Must exceed the 20s HTTP shutdown timeout.
     stop_grace_period: 30s
 
+  # The operator's tool: docker compose run --rm ops queue-stats
+  ops:
+    <<: *app
+    profiles: [ops] # not part of "up"
+    entrypoint: ["/usr/local/bin/opsctl"]
+    pull_policy: never
+    restart: "no"
+
   worker:
     <<: *app
     entrypoint: ["/usr/local/bin/worker"]

@@ -74,6 +74,9 @@ module "worker" {
   environment = merge(local.database_environment, {
     DRAIN_GRACE  = "${var.drain_grace_seconds}s"
     STOP_TIMEOUT = "${var.stop_timeout_seconds}s"
+    # Not read by the worker. ECS resolves a parameter only when a task starts:
+    # this turns a new address into a new revision, and so into a deployment.
+    ERP_BASE_URL_VERSION = tostring(aws_ssm_parameter.erp_base_url.version)
   })
   injected_parameters = { ERP_BASE_URL = aws_ssm_parameter.erp_base_url.arn }
   task_secret_arns    = [local.db_secret_arn]
@@ -87,4 +90,24 @@ module "worker" {
   # draining worker finishes or releases its jobs.
   minimum_healthy_percent = 50
   maximum_percent         = 200
+}
+
+# The operator's tool. Nothing runs until someone starts it:
+#   aws ecs run-task --task-definition <name>-ops --overrides '{"containerOverrides":
+#     [{"name": "<name>-ops", "command": ["inspect", "ord_123"]}]}' ...
+# It needs a definition of its own, because run-task cannot change an entry point.
+module "ops" {
+  source         = "./modules/service"
+  run_as_service = false
+
+  name                 = "${var.name}-ops"
+  region               = var.region
+  cluster_arn          = aws_ecs_cluster.this.arn
+  image                = var.image
+  ecr_repository_arn   = var.ecr_repository_arn
+  entry_point          = ["/usr/local/bin/opsctl"]
+  stop_timeout_seconds = var.stop_timeout_seconds
+
+  environment      = local.database_environment
+  task_secret_arns = [local.db_secret_arn]
 }

@@ -19,8 +19,10 @@ import (
 
 	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
+	"order-sync/internal/adapter/metrics"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/adapter/secrets"
+	"order-sync/internal/domain"
 	"order-sync/internal/platform/config"
 	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/usecase"
@@ -92,51 +94,52 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	defer func() {
-		flushCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		if err := flush(flushCtx); err != nil {
-			slog.Warn("could not flush traces", "error", err)
-		}
-	}()
+	defer flush()
 
 	queue := postgres.Queue{Pool: pool}
-	metrics := telemetry.NewMetrics(queue.Stats, erp.Tenants())
+	recorder := metrics.New(queue.Stats, erp.Tenants())
 
-	// Probes and metrics keep answering while the worker drains.
-	listener, err := net.Listen("tcp", cfg.HTTPAddr)
+	worker, err := newWorker(wcfg, queue, recorder)
 	if err != nil {
 		return err
 	}
-	ops := httpapi.NewOpsRouter(pool, metrics.Handler())
-	ops.Listener = listener
+
+	// Probes and metrics keep answering while the worker drains.
+	ops := httpapi.NewOpsRouter(pool, recorder.Handler())
+	ops.Listener, err = net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return err
+	}
 	go func() {
-		if err := ops.Start(""); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := ops.Start(""); err != nil && !errors.Is(err, http.ErrServerClosed) { // on ops.Listener
 			slog.Error("ops server stopped", "error", err)
 		}
 	}()
 	defer ops.Close()
 
-	host, err := os.Hostname()
-	if err != nil {
-		return err
-	}
-	worker := usecase.Worker{
-		Dispatcher: usecase.Dispatcher{
-			Queue:     queue,
-			ERP:       erp.NewClient(wcfg.ERPBaseURL, wcfg.ERPTimeout, wcfg.Concurrency),
-			BaseDelay: time.Second,
-			MaxDelay:  2 * time.Minute,
-			Metrics:   metrics,
-		},
-		Owner:       fmt.Sprintf("%s/%d", host, os.Getpid()),
-		Concurrency: wcfg.Concurrency,
-		Lease:       wcfg.Lease,
-		Grace:       wcfg.DrainGrace,
-		Poll:        500 * time.Millisecond,
-		ReapEvery:   5 * time.Second,
-	}
-	slog.Info("ready", "concurrency", wcfg.Concurrency, "addr", listener.Addr().String())
+	slog.Info("ready", "concurrency", wcfg.Concurrency, "addr", ops.Listener.Addr().String())
 	worker.Run(ctx)
 	return nil
+}
+
+func newWorker(cfg config.Worker, queue usecase.Queue, recorder usecase.Recorder) (usecase.Worker, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return usecase.Worker{}, err
+	}
+	return usecase.Worker{
+		Dispatcher: usecase.Dispatcher{
+			Queue:     queue,
+			ERP:       erp.NewClient(cfg.ERPBaseURL, cfg.ERPTimeout, cfg.Concurrency),
+			Lease:     cfg.Lease,
+			BaseDelay: domain.RetryBase,
+			MaxDelay:  domain.RetryMax,
+			Metrics:   recorder,
+		},
+		Owner:       fmt.Sprintf("%s/%d", host, os.Getpid()),
+		Concurrency: cfg.Concurrency,
+		Grace:       cfg.DrainGrace,
+		Poll:        500 * time.Millisecond,
+		ReapEvery:   5 * time.Second,
+	}, nil
 }

@@ -88,16 +88,26 @@ func TestIndexBuildDoesNotBlockWrites(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- postgres.Migrate(ctx, dbURL, nil) }()
 	time.Sleep(500 * time.Millisecond) // let the build start waiting
+	const indexOID = `SELECT 'sync_jobs_tenant_status_idx'::regclass::oid`
+	var building, built uint32
+	if err := pool.QueryRow(ctx, indexOID).Scan(&building); err != nil {
+		t.Fatal(err)
+	}
 
 	writeCtx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	defer cancel()
 	if _, err := pool.Exec(writeCtx, touch, "todo_2"); err != nil {
 		t.Errorf("a write was blocked while the index was being built: %v", err)
 	}
+	// Longer than lock_timeout: the build must wait, not fail and start over.
+	time.Sleep(2500 * time.Millisecond)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if err := <-done; err != nil {
 		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, indexOID).Scan(&built); err != nil || built != building {
+		t.Errorf("index %d became %d, %v: the build was started over", building, built, err)
 	}
 }

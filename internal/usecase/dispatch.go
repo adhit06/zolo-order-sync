@@ -12,13 +12,21 @@ import (
 	"order-sync/internal/domain"
 )
 
-// writeTimeout bounds queue writes, which must still run during shutdown.
+// writeTimeout bounds queue work that must still run during shutdown.
 const writeTimeout = 5 * time.Second
+
+// An outcome is written again and again until the database takes it.
+const (
+	writeTry      = 2 * time.Second // one attempt
+	writePause    = 100 * time.Millisecond
+	writePauseMax = time.Second
+)
 
 // Dispatcher sends one claimed job and records the outcome.
 type Dispatcher struct {
 	Queue     Queue
 	ERP       ERP
+	Lease     time.Duration // how long a claimed job is ours
 	BaseDelay time.Duration
 	MaxDelay  time.Duration
 	Metrics   Recorder
@@ -27,79 +35,145 @@ type Dispatcher struct {
 // Dispatch sends the job. ctx is cancelled only when the drain grace period
 // has run out; the outcome is written even then.
 func (d Dispatcher) Dispatch(ctx context.Context, c domain.Claim) {
+	// The claim itself took up to writeTimeout of the lease.
+	leaseEnd := time.Now().Add(d.Lease - writeTimeout)
 	ctx, span := jobSpan(ctx, "dispatch attempt", c.TraceContext, c.OrderID, c.TenantID, c.Attempts)
 	defer span.End()
 
-	metrics := orNop(d.Metrics)
-	log := slog.With("order_id", c.OrderID, "tenant_id", c.TenantID, "attempt", c.Attempts)
-	metrics.Dispatched(c.TenantID)
-	response, sendErr := d.ERP.Send(ctx, c)
-
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-	defer cancel()
-	writeCtx, writeSpan := tracer.Start(writeCtx, "db record outcome")
-	defer writeSpan.End()
-
-	var (
-		err     error
-		failure *domain.DispatchError
-		status  domain.Status // what the job became
-	)
-	switch {
-	case sendErr == nil:
-		status = domain.StatusSucceeded
-		err = d.Queue.Succeed(writeCtx, c, response)
-		if err != nil && !errors.Is(err, domain.ErrLeaseLost) {
-			// Often a stale connection: try once more before giving anything up.
-			err = d.Queue.Succeed(writeCtx, c, response)
-		}
-		if err != nil && !errors.Is(err, domain.ErrLeaseLost) {
-			// Perhaps the database cannot store the answer. Recording that the
-			// ERP has the order matters more than keeping what it said.
-			log.WarnContext(ctx, "could not store the ERP answer", "error", err)
-			err = d.Queue.Succeed(writeCtx, c, nil)
-		}
-		if err == nil {
-			metrics.Succeeded(c.TenantID, time.Since(c.CreatedAt))
-			log.InfoContext(ctx, "order synced")
-		}
-	case ctx.Err() != nil:
-		// Cut off by shutdown. The ERP may or may not have the order; the next
-		// attempt sends the same order id so the ERP can deduplicate.
-		status = domain.StatusPending
-		err = d.Queue.Release(writeCtx, c)
-		log.WarnContext(ctx, "released unfinished job on shutdown", "error", sendErr)
-	case errors.As(sendErr, &failure) && failure.Permanent:
-		status = domain.StatusFailed
-		err = d.Queue.Fail(writeCtx, c, failure.Public, failure.Detail.Error())
-		if err == nil {
-			metrics.Failed(c.TenantID)
-		}
-		log.WarnContext(ctx, "order failed permanently", "error", sendErr)
-	default:
-		public := "the ERP is not available"
-		if failure != nil {
-			public = failure.Public
-		}
-		delay := domain.Backoff(c.Attempts, d.BaseDelay, d.MaxDelay)
-		status, err = d.Queue.Retry(writeCtx, c, delay, public, sendErr.Error())
-		if err == nil && status == domain.StatusDead {
-			metrics.DeadLettered(c.TenantID)
-		} else if err == nil {
-			metrics.Retried(c.TenantID)
-		}
-		log.WarnContext(ctx, "attempt failed", "error", sendErr, "next_status", status, "delay_ms", delay.Milliseconds())
+	a := attempt{
+		Dispatcher: d,
+		claim:      c,
+		leaseEnd:   leaseEnd,
+		metrics:    orNop(d.Metrics),
+		log:        slog.With("order_id", c.OrderID, "tenant_id", c.TenantID, "attempt", c.Attempts),
 	}
+	a.metrics.Dispatched(c.TenantID)
+	response, sendErr := d.ERP.Send(ctx, c)
+	status, err := a.record(ctx, response, sendErr)
 
 	if sendErr != nil {
 		span.RecordError(sendErr)
 		span.SetStatus(codes.Error, "attempt failed")
 	}
-	// If the write fails the lease runs out and another worker takes the job.
+	// The lease was lost or is about to run out: another worker takes the job.
 	if err != nil {
 		span.RecordError(err)
-		log.ErrorContext(ctx, "could not record outcome", "error", err)
+		a.log.ErrorContext(ctx, "could not record outcome", "error", err)
 		return
 	}
 	span.SetAttributes(attribute.String("job.status", string(status)))
+}
+
+// attempt is one claim being dispatched. Its methods write an outcome to the
+// queue, count it and log it. They take two contexts: ctx for logging, and
+// writeCtx for the queue, which outlives a cancelled ctx.
+type attempt struct {
+	Dispatcher
+	claim    domain.Claim
+	leaseEnd time.Time
+	metrics  Recorder
+	log      *slog.Logger
+}
+
+// record picks the outcome and returns what the job became.
+func (a attempt) record(ctx context.Context, response []byte, sendErr error) (domain.Status, error) {
+	writeCtx, cancel := a.writeContext(ctx)
+	defer cancel()
+	writeCtx, span := tracer.Start(writeCtx, "db record outcome")
+	defer span.End()
+
+	var failure *domain.DispatchError
+	if sendErr != nil && !errors.As(sendErr, &failure) {
+		failure = &domain.DispatchError{Public: "the ERP is not available", Detail: sendErr, OutcomeUnknown: true}
+	}
+	switch {
+	case sendErr == nil:
+		return domain.StatusSucceeded, a.succeed(ctx, writeCtx, response)
+	case ctx.Err() != nil:
+		return domain.StatusPending, a.release(ctx, writeCtx, sendErr)
+	case failure.Permanent:
+		return domain.StatusFailed, a.fail(ctx, writeCtx, failure)
+	default:
+		return a.retry(ctx, writeCtx, failure)
+	}
+}
+
+// writeContext allows writing until the lease ends, or for writeTimeout once the
+// drain grace period has run out, whichever comes first.
+func (a attempt) writeContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	writeCtx, cancel := context.WithDeadline(context.WithoutCancel(ctx), a.leaseEnd)
+	stop := context.AfterFunc(ctx, func() { time.AfterFunc(writeTimeout, cancel) })
+	return writeCtx, func() { stop(); cancel() }
+}
+
+// write repeats op until the database takes it. Giving up early is costly: what
+// we know about the order is lost, and it is sent again when the lease expires.
+// If a commit succeeded but its reply was lost, the repeat finds the lease gone
+// and reports that; the job itself is then correct.
+func (a attempt) write(ctx, writeCtx context.Context, op func(context.Context) error) error {
+	for pause := writePause; ; pause = min(pause*2, writePauseMax) {
+		tryCtx, cancel := context.WithTimeout(writeCtx, writeTry)
+		err := op(tryCtx)
+		cancel()
+		if err == nil || errors.Is(err, domain.ErrLeaseLost) {
+			return err
+		}
+		a.log.WarnContext(ctx, "could not write the outcome, trying again", "error", err)
+		select {
+		case <-writeCtx.Done():
+			return err
+		case <-time.After(pause):
+		}
+	}
+}
+
+func (a attempt) succeed(ctx, writeCtx context.Context, response []byte) error {
+	err := a.write(ctx, writeCtx, func(ctx context.Context) error {
+		return a.Queue.Succeed(ctx, a.claim, response)
+	})
+	if err != nil {
+		return err
+	}
+	a.metrics.Succeeded(a.claim.TenantID, time.Since(a.claim.QueuedAt))
+	a.log.InfoContext(ctx, "order synced")
+	return nil
+}
+
+// release handles a call cut off by shutdown. The ERP may or may not have the
+// order; the next attempt sends the same order id so the ERP can deduplicate.
+func (a attempt) release(ctx, writeCtx context.Context, sendErr error) error {
+	err := a.write(ctx, writeCtx, func(ctx context.Context) error {
+		return a.Queue.Release(ctx, a.claim, true)
+	})
+	a.log.WarnContext(ctx, "released unfinished job on shutdown", "error", sendErr)
+	return err
+}
+
+func (a attempt) fail(ctx, writeCtx context.Context, failure *domain.DispatchError) error {
+	err := a.write(ctx, writeCtx, func(ctx context.Context) error {
+		return a.Queue.Fail(ctx, a.claim, failure)
+	})
+	if err == nil {
+		a.metrics.Failed(a.claim.TenantID)
+	}
+	a.log.WarnContext(ctx, "order failed permanently", "error", failure)
+	return err
+}
+
+func (a attempt) retry(ctx, writeCtx context.Context, failure *domain.DispatchError) (domain.Status, error) {
+	delay := domain.Backoff(a.claim.Attempts, a.BaseDelay, a.MaxDelay)
+	var status domain.Status
+	err := a.write(ctx, writeCtx, func(ctx context.Context) (err error) {
+		status, err = a.Queue.Retry(ctx, a.claim, delay, failure)
+		return err
+	})
+	switch {
+	case err != nil: // reported by Dispatch
+	case status == domain.StatusDead:
+		a.metrics.DeadLettered(a.claim.TenantID)
+	default:
+		a.metrics.Retried(a.claim.TenantID)
+	}
+	a.log.WarnContext(ctx, "attempt failed", "error", failure, "next_status", status, "delay_ms", delay.Milliseconds())
+	return status, err
 }

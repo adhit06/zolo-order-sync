@@ -89,3 +89,52 @@ Notes are added per slice while working, not reconstructed at the end.
 - A review of slices 1-8 by the same model, not an independent one, found: the backfill never ended
   while new orders kept arriving, the load test could time out on a slow runner, the worker migrated
   the schema before validating its settings, and CI never ran the full `docker compose up`. Fixed.
+
+## Clean-up before slice 9
+- Work moved to another laptop. Claude Code read the exercise and the repository again, then
+  reviewed the code against clean architecture and clean code. No behaviour was meant to change.
+- Found and fixed: the metrics recorder implements a use case port but lived in `platform`; it is
+  now an adapter. `Dispatch`, the worker loop, the ERP client and the worker's start-up were split
+  into smaller functions, and two misplaced comments were moved.
+- The model's first version of the start-up split imported Echo into `cmd/worker`, although Echo is
+  meant to stay inside `httpapi`. It was caught when reading the diff.
+- Left on purpose: use cases call the OpenTelemetry API (not its SDK), and the order types carry
+  JSON tags. Wrapping either would add a layer without a second implementation to justify it.
+
+## Audit of slices 1-8
+- Claude Code audited its own earlier work, so this was not an independent review.
+- Found by simulation: the retry budget of 20 attempts did not outlast a ten minute ERP outage for
+  about 6% of the first jobs to fail. It is now 25, with a test that was red at 20.
+- CI started compose with `--build`, which a reviewer running `docker compose up` would not.
+- Checked without Docker, on a temporary Postgres 17 and the mock ERP: the whole test suite,
+  migrate-under-load and tofu-check. Four guarantees were broken on purpose after the clean-up (no
+  drain, no dead-letter, a retried 400, leaked worker slots) and a test went red for each.
+- The plan that listed the slices was lost; `docs/SLICES.md` restores it, with 9-13 newly drawn up.
+
+## Independent review of slices 1-8
+- Two separate agents, not told what the earlier audit had concluded, reviewed the service and the
+  infrastructure. They found what that audit had missed.
+- Worst one: if the database went away for a few seconds right after the ERP booked an order, all
+  three writes failed within milliseconds and the order was sent again. Reproduced with a proxy that
+  cuts the database connection (the ERP received two requests), then fixed.
+- Also fixed: a concurrent index build started over behind a long transaction; escaped order ids
+  gave a 404; a price of `18.5000` was refused; the lease check ignored a slow claim; jobs reaped
+  during shutdown were not counted; a new ERP address did not restart the workers; CI promoted an
+  image from a registry the tasks may not pull from; a run waiting for approval would have blocked
+  later ones; two infrastructure guardrails could be bypassed.
+- Every Go fix started from a test that failed. Queue statistics were measured with a million pending
+  jobs: 85 ms.
+- Not fixed, a known limit: tenants share one queue, so a hanging ERP of one delays the others.
+
+## Slice 9: ops CLI
+- Claude Code wrote the commands, the replay rules, migration 0004, the tests and the task definition.
+- The exercise asks that a replay never books an order twice. The first idea, to rely on the ERP's
+  deduplication as retries do, was rejected: a replay can come days later. Jobs now remember that an
+  attempt ended without an answer, and such a job needs a look in the ERP first.
+- Checked: nine guards were broken on purpose, each turned a test red; the commands were run against
+  a live queue, from a dead order to a booked one.
+- Cost of the new age calculation: queue statistics with a million pending jobs take 490 ms instead
+  of 85 ms, because the index no longer holds all it needs. Accepted, the limit is 2 s.
+- Cut: the MCP server.
+- The new claim query broke the migration load test, whose probe ran it before the migration. The
+  model pushed before it had read that result; the probe now uses only the first schema.

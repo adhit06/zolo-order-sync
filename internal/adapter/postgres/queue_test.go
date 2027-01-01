@@ -86,7 +86,7 @@ func TestLeaseFencingReleaseAndReap(t *testing.T) {
 	}
 
 	// A released job keeps its attempt budget.
-	if err := queue.Release(ctx, claim(time.Minute)); err != nil {
+	if err := queue.Release(ctx, claim(time.Minute), false); err != nil {
 		t.Fatal(err)
 	}
 
@@ -110,6 +110,10 @@ func TestLeaseFencingReleaseAndReap(t *testing.T) {
 	if err := pool.QueryRow(ctx, `SELECT status FROM sync_jobs`).Scan(&status); err != nil || status != "dead" {
 		t.Fatalf("status = %q, %v", status, err)
 	}
+}
+
+func failure(public, detail string) *domain.DispatchError {
+	return &domain.DispatchError{Public: public, Detail: errors.New(detail)}
 }
 
 func TestOutcomesAreStored(t *testing.T) {
@@ -147,26 +151,28 @@ func TestOutcomesAreStored(t *testing.T) {
 
 	ok := claim("ok", 3)
 	check("ok", "succeeded ERP-1", queue.Succeed(ctx, ok, []byte(`{"erp_reference":"ERP-1"}`)))
+	// Valid JSON that Postgres cannot store. The order is booked all the same.
+	check("unstorable", "succeeded", queue.Succeed(ctx, claim("unstorable", 3), []byte(`{"note":"\u0000"}`)))
 	check("silent", "succeeded", queue.Succeed(ctx, claim("silent", 3), nil))
 
-	status, err := queue.Retry(ctx, claim("retry", 3), time.Hour, "busy", "bad bytes \x00 \xff")
+	status, err := queue.Retry(ctx, claim("retry", 3), time.Hour, failure("busy", "bad bytes \x00 \xff"))
 	check("retry", "pending busy later", err)
 	if status != domain.StatusPending {
 		t.Errorf("retry status = %s", status)
 	}
-	status, err = queue.Retry(ctx, claim("last", 1), time.Hour, "busy", "d")
+	status, err = queue.Retry(ctx, claim("last", 1), time.Hour, failure("busy", "d"))
 	check("last", "dead busy later", err)
 	if status != domain.StatusDead {
 		t.Errorf("last attempt status = %s", status)
 	}
-	check("fail", "failed no", queue.Fail(ctx, claim("fail", 3), "no", "d"))
+	check("fail", "failed no", queue.Fail(ctx, claim("fail", 3), failure("no", "d")))
 
 	// The retried job is scheduled in an hour, so nothing is due.
 	if claims, err := queue.Claim(ctx, "w", 10, time.Minute); err != nil || len(claims) != 0 {
 		t.Errorf("claimed before run_after: %v, %v", claims, err)
 	}
 
-	if err := queue.Release(ctx, ok); !errors.Is(err, domain.ErrLeaseLost) {
+	if err := queue.Release(ctx, ok, false); !errors.Is(err, domain.ErrLeaseLost) {
 		t.Errorf("release after finish: %v", err)
 	}
 }

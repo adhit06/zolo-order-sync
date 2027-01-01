@@ -20,7 +20,7 @@ type Claim struct {
 	LeaseToken string
 	// TraceContext is the W3C traceparent saved at enqueue.
 	TraceContext string
-	CreatedAt    time.Time
+	QueuedAt     time.Time // when it was submitted, or last replayed
 }
 
 // Reaped is a job taken back from a worker whose lease expired.
@@ -37,12 +37,22 @@ var ErrLeaseLost = errors.New("lease lost: another claim owns this job")
 // DispatchError says why an order did not reach the ERP.
 type DispatchError struct {
 	Permanent bool
-	Public    string // shown to order takers
-	Detail    error  // for operators
+	// OutcomeUnknown: the ERP may have booked the order all the same.
+	OutcomeUnknown bool
+	Public         string // shown to order takers
+	Detail         error  // for operators
 }
 
 func (e *DispatchError) Error() string { return e.Public + ": " + e.Detail.Error() }
 func (e *DispatchError) Unwrap() error { return e.Detail }
+
+// The retry budget. It has to outlast an ERP outage of ten minutes: with these
+// numbers a job gives up after about 18 minutes, and almost never before 10.
+const (
+	MaxAttempts = 25
+	RetryBase   = time.Second
+	RetryMax    = 2 * time.Minute
+)
 
 // Backoff returns how long to wait after the given attempt (1-based), using
 // "full jitter": a random delay up to an exponentially growing ceiling. Without

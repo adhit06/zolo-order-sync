@@ -144,3 +144,39 @@ func TestSSTIsNotRoundedPerLine(t *testing.T) {
 		t.Errorf("sent %s", body)
 	}
 }
+
+// A replay may skip the look in the ERP only when the ERP clearly has nothing.
+func TestWhichFailuresLeaveTheOutcomeUnknown(t *testing.T) {
+	send := func(url string) bool {
+		t.Helper()
+		_, err := NewClient(url, 100*time.Millisecond, 1).Send(context.Background(), claim("tenant_alpha", `{"external_ref":"C-1"}`))
+		var failure *domain.DispatchError
+		if !errors.As(err, &failure) {
+			t.Fatalf("got %v", err)
+		}
+		return failure.OutcomeUnknown
+	}
+	for name, tc := range map[string]struct {
+		handler http.HandlerFunc
+		unknown bool
+	}{
+		"500":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(500) }, false},
+		"503":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(503) }, false},
+		"400":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(400) }, false},
+		"502":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(502) }, true},
+		"504":         {func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(504) }, true},
+		"dropped":     {func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, true},
+		"late answer": {func(http.ResponseWriter, *http.Request) { time.Sleep(200 * time.Millisecond) }, true},
+	} {
+		srv := httptest.NewServer(tc.handler)
+		if got := send(srv.URL); got != tc.unknown {
+			t.Errorf("%s: unknown = %v, want %v", name, got, tc.unknown)
+		}
+		srv.Close()
+	}
+	closed := httptest.NewServer(nil)
+	closed.Close()
+	if send(closed.URL) {
+		t.Error("connection refused: nothing was sent")
+	}
+}

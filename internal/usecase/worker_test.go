@@ -22,7 +22,7 @@ func (q *oneJob) Claim(context.Context, string, int, time.Duration) ([]domain.Cl
 	}
 	return nil, nil
 }
-func (q *oneJob) Release(context.Context, domain.Claim) error { q.released.Add(1); return nil }
+func (q *oneJob) Release(context.Context, domain.Claim, bool) error { q.released.Add(1); return nil }
 func (q *oneJob) Succeed(context.Context, domain.Claim, []byte) error {
 	q.succeeded.Add(1)
 	return nil
@@ -55,8 +55,8 @@ func TestShutdownWaitsThenReleases(t *testing.T) {
 		queue := &oneJob{}
 		erp := slowERP{delay: tc.delay, started: make(chan struct{})}
 		w := usecase.Worker{
-			Dispatcher:  usecase.Dispatcher{Queue: queue, ERP: erp},
-			Concurrency: 1, Grace: tc.grace, Poll: time.Millisecond, ReapEvery: time.Hour, Lease: time.Minute,
+			Dispatcher:  usecase.Dispatcher{Queue: queue, ERP: erp, Lease: time.Minute},
+			Concurrency: 1, Grace: tc.grace, Poll: time.Millisecond, ReapEvery: time.Hour,
 		}
 		ctx, stop := context.WithCancel(context.Background())
 		done := make(chan struct{})
@@ -72,5 +72,48 @@ func TestShutdownWaitsThenReleases(t *testing.T) {
 		if s, r := queue.succeeded.Load(), queue.released.Load(); s != tc.succeeded || r != tc.released {
 			t.Errorf("%s: succeeded=%d released=%d", name, s, r)
 		}
+	}
+}
+
+// reapOnce is stopped while the database is taking back a job.
+type reapOnce struct {
+	oneJob
+	stop  context.CancelFunc
+	calls int
+}
+
+func (q *reapOnce) Reap(ctx context.Context) ([]domain.Reaped, error) {
+	q.stop()
+	if q.calls++; q.calls > 1 { // a tick may still win against the stop signal
+		return nil, nil
+	}
+	time.Sleep(20 * time.Millisecond)
+	if ctx.Err() != nil { // the update may be committed, but we never learn what it did
+		return nil, ctx.Err()
+	}
+	return []domain.Reaped{{OrderID: "a", Status: domain.StatusDead}}, nil
+}
+
+type deadLetters struct {
+	usecase.Recorder
+	n atomic.Int32
+}
+
+func (d *deadLetters) DeadLettered(string) { d.n.Add(1) }
+func (d *deadLetters) Dispatched(string)   {}
+func (d *deadLetters) Succeeded(string, time.Duration) {
+}
+
+func TestJobsReapedDuringShutdownAreCounted(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	counted := &deadLetters{}
+	queue := &reapOnce{stop: stop}
+	queue.claimed.Store(1) // nothing to dispatch
+	usecase.Worker{
+		Dispatcher:  usecase.Dispatcher{Queue: queue, Metrics: counted},
+		Concurrency: 1, Grace: time.Second, Poll: time.Millisecond, ReapEvery: time.Millisecond,
+	}.Run(ctx)
+	if counted.n.Load() != 1 {
+		t.Errorf("counted %d dead letters, want 1", counted.n.Load())
 	}
 }

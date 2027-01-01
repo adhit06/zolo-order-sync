@@ -29,10 +29,11 @@ type Queue interface {
 	Claim(ctx context.Context, owner string, n int, lease time.Duration) ([]domain.Claim, error)
 	Succeed(ctx context.Context, c domain.Claim, erpResponse []byte) error
 	// Retry schedules another attempt, or dead-letters the job if none are left.
-	Retry(ctx context.Context, c domain.Claim, delay time.Duration, public, detail string) (domain.Status, error)
-	Fail(ctx context.Context, c domain.Claim, public, detail string) error
-	// Release gives the job back without using up the attempt.
-	Release(ctx context.Context, c domain.Claim) error
+	Retry(ctx context.Context, c domain.Claim, delay time.Duration, failure *domain.DispatchError) (domain.Status, error)
+	Fail(ctx context.Context, c domain.Claim, failure *domain.DispatchError) error
+	// Release gives the job back without using up the attempt. outcomeUnknown is
+	// false for a job that was never sent.
+	Release(ctx context.Context, c domain.Claim, outcomeUnknown bool) error
 	// Reap takes back jobs whose lease expired.
 	Reap(ctx context.Context) ([]domain.Reaped, error)
 }

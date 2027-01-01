@@ -1,10 +1,12 @@
-// Package telemetry sets up traces, logs and metrics.
+// Package telemetry sets up traces and logs.
 package telemetry
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"os"
+	"time"
 
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -14,10 +16,13 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 )
 
-// SetupTracing installs the global tracer and returns a flush function.
+// flushTimeout bounds the last export: losing spans must not block shutdown.
+const flushTimeout = 3 * time.Second
+
+// SetupTracing installs the global tracer. Call flush before the process exits.
 // Without OTEL_EXPORTER_OTLP_ENDPOINT spans are not exported, but trace ids
 // still exist, so logs can be joined.
-func SetupTracing(ctx context.Context, service string) (func(context.Context) error, error) {
+func SetupTracing(ctx context.Context, service string) (flush func(), err error) {
 	opts := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", service))),
 	}
@@ -31,5 +36,11 @@ func SetupTracing(ctx context.Context, service string) (func(context.Context) er
 	provider := sdktrace.NewTracerProvider(opts...)
 	otel.SetTracerProvider(provider)
 	otel.SetTextMapPropagator(propagation.TraceContext{})
-	return provider.Shutdown, nil
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), flushTimeout)
+		defer cancel()
+		if err := provider.Shutdown(ctx); err != nil {
+			slog.Warn("could not flush traces", "error", err)
+		}
+	}, nil
 }

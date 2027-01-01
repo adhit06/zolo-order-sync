@@ -54,6 +54,15 @@ func (h syncHandler) status(c echo.Context) error {
 // orderID rejects what Postgres cannot even compare. No order has such an id.
 func orderID(c echo.Context) (string, error) {
 	id := c.Param("id")
+	// Echo routes on RawPath, and then leaves the parameter escaped. RawPath is
+	// empty when the path needed no special escaping and is decoded already.
+	if c.Request().URL.RawPath != "" {
+		decoded, err := url.PathUnescape(id)
+		if err != nil {
+			return "", domain.ErrOrderNotFound
+		}
+		id = decoded
+	}
 	if !utf8.ValidString(id) || strings.ContainsRune(id, 0) {
 		return "", domain.ErrOrderNotFound
 	}

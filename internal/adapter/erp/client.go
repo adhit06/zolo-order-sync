@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"time"
 
@@ -46,6 +48,40 @@ func transient(public string, detail error) error {
 
 // Send posts the order and returns the ERP's JSON answer.
 func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
+	req, err := c.newRequest(ctx, claim)
+	if err != nil {
+		return nil, err
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		return nil, &domain.DispatchError{Public: "the ERP could not be reached", Detail: err, OutcomeUnknown: !neverSent(err)}
+	}
+	defer res.Body.Close()
+	answer, readErr := io.ReadAll(io.LimitReader(res.Body, maxResponse))
+
+	if res.StatusCode < 200 || res.StatusCode >= 300 {
+		return nil, rejection(res.StatusCode, answer)
+	}
+	// The ERP has the order. Sending it again because we cannot read the
+	// answer would book it twice.
+	if readErr != nil || !json.Valid(answer) {
+		slog.WarnContext(ctx, "ERP accepted the order but its answer is unreadable",
+			"order_id", claim.OrderID, "status", res.StatusCode, "error", readErr)
+		return nil, nil
+	}
+	return answer, nil
+}
+
+// neverSent reports whether the connection itself failed. Any other transport
+// error says nothing about whether the ERP booked the order.
+func neverSent(err error) bool {
+	var op *net.OpError
+	return errors.As(err, &op) && op.Op == "dial"
+}
+
+// newRequest maps the order to its tenant's request. Its errors mean that the
+// ERP was not called.
+func (c Client) newRequest(ctx context.Context, claim domain.Claim) (*http.Request, error) {
 	adapter, ok := adapters[claim.TenantID]
 	if !ok {
 		return nil, permanent("this customer has no ERP connection", fmt.Errorf("unknown tenant %q", claim.TenantID))
@@ -73,35 +109,26 @@ func (c Client) Send(ctx context.Context, claim domain.Claim) ([]byte, error) {
 	req.Header.Set("Content-Type", "application/json")
 	// The same on every attempt, so the ERP can recognise a repeat.
 	req.Header.Set("X-Order-Id", claim.OrderID)
+	return req, nil
+}
 
-	// A transport error says nothing about whether the ERP booked the order.
-	res, err := c.http.Do(req)
-	if err != nil {
-		return nil, transient("the ERP could not be reached", err)
-	}
-	defer res.Body.Close()
-	answer, readErr := io.ReadAll(io.LimitReader(res.Body, maxResponse))
-
-	detail := fmt.Errorf("ERP answered %d: %.500s", res.StatusCode, answer)
-	switch code := res.StatusCode; {
-	case code >= 200 && code < 300:
-		// The ERP has the order. Sending it again because we cannot read the
-		// answer would book it twice.
-		if readErr != nil || !json.Valid(answer) {
-			slog.WarnContext(ctx, "ERP accepted the order but its answer is unreadable",
-				"order_id", claim.OrderID, "status", code, "error", readErr)
-			return nil, nil
-		}
-		return answer, nil
+// rejection decides whether an answer other than 2xx is worth a retry.
+func rejection(code int, answer []byte) error {
+	detail := fmt.Errorf("ERP answered %d: %.500s", code, answer)
+	switch {
 	// Wrong credentials or address (including a redirect): our configuration,
 	// not the order. Once it is fixed the same order succeeds.
 	case code < http.StatusBadRequest, code == http.StatusUnauthorized, code == http.StatusForbidden,
 		code == http.StatusNotFound, code == http.StatusMethodNotAllowed:
-		return nil, transient("the ERP is not accepting requests", detail)
+		return transient("the ERP is not accepting requests", detail)
+	// A proxy gave up on the ERP behind it, which may still have booked the order.
+	case code == http.StatusBadGateway, code == http.StatusGatewayTimeout:
+		return &domain.DispatchError{Public: "the ERP is having problems", Detail: detail, OutcomeUnknown: true}
+	// Any other error is the ERP's own word that it did not book the order.
 	case code == http.StatusRequestTimeout, code == http.StatusTooEarly,
 		code == http.StatusTooManyRequests, code >= 500:
-		return nil, transient("the ERP is having problems", detail)
+		return transient("the ERP is having problems", detail)
 	default:
-		return nil, permanent("the ERP rejected the order", detail)
+		return permanent("the ERP rejected the order", detail)
 	}
 }

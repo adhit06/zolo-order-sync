@@ -10,10 +10,10 @@ on:
 permissions:
   contents: read
 
-# A newer push to a pull request replaces the older run. Runs on main are never
-# cancelled: one of them may be deploying.
+# A newer push to a pull request replaces the older run. Every commit on main
+# gets its own run: one that waits for approval must not hold up a hotfix.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -52,13 +52,14 @@ jobs:
       # The one command a newcomer runs: nothing built, nothing prepared.
       - name: compose up from nothing syncs an order
         run: |
-          docker compose up -d --build --wait
-          curl -fsS -X POST http://127.0.0.1:8080/orders/ord_998123/sync
+          docker compose up -d --wait # no --build: a newcomer will not add it
+          curl -fsS --retry 15 --retry-delay 1 --retry-connrefused -X POST http://127.0.0.1:8080/orders/ord_998123/sync
           for _ in $(seq 30); do
             curl -fsS http://127.0.0.1:8080/orders/ord_998123/sync | grep -q '"status":"succeeded"' && break
             sleep 1
           done
           curl -fsS http://127.0.0.1:8080/orders/ord_998123/sync | grep '"status":"succeeded"'
+          docker compose run --rm ops inspect ord_998123 | grep 'erp reference'
           docker compose down -v
       - name: integration tests (real Postgres and mock ERP, race detector)
         run: make test
@@ -129,13 +130,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: staging
+    concurrency: deploy-staging # one deploy at a time
     steps:
       # Stubbed: there is no AWS account. The promotion itself is real.
       - run: |
-          echo "would run: tofu -chdir=infra apply -var name=order-sync-staging -var image=$IMAGE"
-          echo "would then run once: opsctl backfill-erp-reference (needs its own task definition, not built)"
+          echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
+          echo "would run: tofu -chdir=infra apply -target=module.ops -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
+          echo "would run: aws ecs run-task order-sync-staging-ops migrate, and wait for it to succeed"
+          echo "would run: tofu -chdir=infra apply -var name=order-sync-staging -var image=$ECR@${IMAGE#*@}"
+          echo "would then run once: aws ecs run-task ... backfill-erp-reference"
         env:
           IMAGE: ${{ needs.image.outputs.ref }}
+          ECR: 123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/order-sync # example account
 
   production:
     needs: [image, staging]
@@ -147,9 +153,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: production
+    concurrency: deploy-production # one deploy at a time
     steps:
       - run: |
-          echo "would run: tofu -chdir=infra apply -var name=order-sync-production -var image=$IMAGE"
-          echo "would then run once: opsctl backfill-erp-reference (needs its own task definition, not built)"
+          echo "would run: crane copy $IMAGE $ECR@${IMAGE#*@} # same digest, in the registry the tasks may pull from"
+          echo "would run: tofu -chdir=infra apply -target=module.ops -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
+          echo "would run: aws ecs run-task order-sync-production-ops migrate, and wait for it to succeed"
+          echo "would run: tofu -chdir=infra apply -var name=order-sync-production -var image=$ECR@${IMAGE#*@}"
+          echo "would then run once: aws ecs run-task ... backfill-erp-reference"
         env:
           IMAGE: ${{ needs.image.outputs.ref }}
+          ECR: 123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/order-sync # example account

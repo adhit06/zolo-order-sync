@@ -86,3 +86,25 @@ func TestUnusableOrderIDIsNotFound(t *testing.T) {
 		}
 	}
 }
+
+type knownJob string
+
+func (k knownJob) Get(_ context.Context, id string) (domain.Job, error) {
+	if id != string(k) {
+		return domain.Job{}, domain.ErrJobNotFound
+	}
+	return domain.Job{OrderID: id, Status: domain.StatusPending}, nil
+}
+func (knownJob) Enqueue(context.Context, domain.OrderRecord) (bool, error) { return false, nil }
+
+// Clients escape ids: encodeURIComponent("shop:1/2") is "shop%3A1%2F2".
+func TestEscapedOrderIDIsDecodedOnce(t *testing.T) {
+	for path, id := range map[string]string{"shop%3A1%2F2": "shop:1/2", "100%25": "100%", "a%2525%2F": "a%25/", "ord_1": "ord_1"} {
+		router := httpapi.NewRouter(usecase.Sync{Jobs: knownJob(id)}, brokenDB{}, nil)
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/orders/"+path+"/sync", nil))
+		if rec.Code != http.StatusOK {
+			t.Errorf("%s: %d %s", path, rec.Code, rec.Body)
+		}
+	}
+}

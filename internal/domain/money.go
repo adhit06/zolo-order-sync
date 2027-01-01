@@ -27,12 +27,16 @@ func Percent(amount Cents, bps int64) Cents {
 	return Cents((int64(amount)*bps + 5_000) / 10_000)
 }
 
-// parseHundredths turns a non-negative decimal with at most two places into
+// parseHundredths turns a non-negative decimal with at most two
+// significant places into
 // an integer number of hundredths: "18.5" -> 1850.
 func parseHundredths(s string) (int64, error) {
 	whole, frac, hasDot := strings.Cut(s, ".")
 	if !digits(whole) || (hasDot && !digits(frac)) {
 		return 0, fmt.Errorf("%q is not a plain non-negative number", s)
+	}
+	if len(frac) > 2 { // "18.5000" is exact, and what a wider database column holds
+		frac = frac[:2] + strings.TrimRight(frac[2:], "0")
 	}
 	if len(frac) > 2 {
 		return 0, fmt.Errorf("%q has more than two decimal places", s)

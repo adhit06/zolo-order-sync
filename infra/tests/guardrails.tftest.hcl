@@ -41,7 +41,7 @@ override_resource {
 variables {
   vpc_id             = "vpc-1"
   private_subnet_ids = ["subnet-a", "subnet-b"]
-  image              = "repo/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+  image              = "123456789012.dkr.ecr.ap-southeast-1.amazonaws.com/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000"
   ecr_repository_arn = "arn:aws:ecr:ap-southeast-1:123456789012:repository/order-sync"
   certificate_arn    = "arn:aws:acm:ap-southeast-1:123456789012:certificate/1"
   alb_allowed_cidrs  = ["10.0.0.0/8"]
@@ -58,6 +58,11 @@ run "worker_is_unreachable" {
   assert {
     condition     = alltrue([for rule in values(local.ingress_rules) : rule.to != "worker"])
     error_message = "no ingress rule may lead to the worker"
+  }
+  # The rules above are about this group, so the worker must really be in it.
+  assert {
+    condition     = module.worker.security_group_ids == toset([aws_security_group.worker.id]) && local.security_groups.worker == aws_security_group.worker.id
+    error_message = "the worker must use its own security group"
   }
   assert {
     condition     = length(module.worker.load_balancers) == 0
@@ -100,14 +105,14 @@ run "secrets_are_not_shared" {
     error_message = "the worker needs exactly the ERP address"
   }
   assert {
-    condition = !anytrue([for a in flatten([for s in jsondecode(module.api.execution_policy).Statement : s.Action]) :
+    condition = !anytrue([for a in flatten([for p in [module.api.execution_policy, module.ops.execution_policy] : [for s in jsondecode(p).Statement : s.Action]]) :
     startswith(a, "ssm:") || startswith(a, "secretsmanager:") || startswith(a, "kms:")])
-    error_message = "ECS must fetch no secret for the API"
+    error_message = "ECS must fetch no secret for the API or the operator"
   }
 
   # While running, each reads the database secret and nothing else.
   assert {
-    condition = alltrue([for policy in [module.api.task_policy, module.worker.task_policy] :
+    condition = alltrue([for policy in [module.api.task_policy, module.worker.task_policy, module.ops.task_policy] :
       length(jsondecode(policy).Statement) == 1
       && jsondecode(policy).Statement[0].Action == ["secretsmanager:GetSecretValue"]
     && jsondecode(policy).Statement[0].Resource == [local.db_secret_arn]])
@@ -117,13 +122,14 @@ run "secrets_are_not_shared" {
   # ECR only offers the login token on "*".
   assert {
     condition = alltrue([for s in concat(
-      jsondecode(module.api.execution_policy).Statement, jsondecode(module.worker.execution_policy).Statement
+      jsondecode(module.api.execution_policy).Statement, jsondecode(module.worker.execution_policy).Statement,
+      jsondecode(module.ops.execution_policy).Statement
     ) : !contains(s.Resource, "*") || s.Action == ["ecr:GetAuthorizationToken"]])
     error_message = "access must be granted by ARN"
   }
 
   assert {
-    condition = alltrue([for c in [module.api.container, module.worker.container] :
+    condition = alltrue([for c in [module.api.container, module.worker.container, module.ops.container] :
     one([for e in c.environment : e.value if e.name == "DB_SECRET_ARN"]) == local.db_secret_arn])
     error_message = "without DB_SECRET_ARN a rotated password needs a redeploy"
   }
@@ -154,5 +160,38 @@ run "erp_port_ignores_colons_in_ipv6" {
   assert {
     condition     = local.erp_port == 80
     error_message = "part of the address was taken for the port"
+  }
+}
+
+run "an_image_the_tasks_cannot_pull_is_refused" {
+  command = plan
+  variables { image = "ghcr.io/someone/order-sync@sha256:0000000000000000000000000000000000000000000000000000000000000000" }
+  expect_failures = [var.image]
+}
+
+run "a_name_rds_refuses_is_refused" {
+  command = plan
+  variables { name = "order--sync" }
+  expect_failures = [var.name]
+}
+
+run "a_new_erp_address_restarts_the_worker" {
+  command = apply
+  assert {
+    condition = one([for e in module.worker.container.environment : e.value if e.name == "ERP_BASE_URL_VERSION"]
+    ) == tostring(aws_ssm_parameter.erp_base_url.version)
+    error_message = "running tasks would keep the old address"
+  }
+}
+
+run "the_operator_task_only_runs_by_hand" {
+  command = apply
+  assert {
+    condition     = module.ops.services == 0 && module.worker.services == 1 && module.api.services == 1
+    error_message = "only the API and the worker are services"
+  }
+  assert {
+    condition     = alltrue([for rule in values(local.ingress_rules) : rule.to != "ops"])
+    error_message = "no ingress rule may lead to an operator task"
   }
 }

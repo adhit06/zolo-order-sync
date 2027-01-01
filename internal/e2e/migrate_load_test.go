@@ -9,9 +9,32 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/testsupport"
 )
+
+// probeClaim takes the locks of a claim and gives them back. It uses only the
+// first schema: the current claim query needs the columns being added, which is
+// why workers migrate before they claim.
+func probeClaim(ctx context.Context, pool *pgxpool.Pool) (int, error) {
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		WITH next AS MATERIALIZED (
+			SELECT id FROM sync_jobs
+			WHERE status = 'pending' AND run_after <= now() AND attempts < max_attempts
+			ORDER BY run_after, id LIMIT 1 FOR UPDATE SKIP LOCKED
+		)
+		UPDATE sync_jobs j SET status = 'in_flight', attempts = j.attempts + 1,
+			lease_token = gen_random_uuid(), lease_until = now() + interval '1 minute', lease_owner = 'probe'
+		FROM next WHERE j.id = next.id`)
+	return int(tag.RowsAffected()), err
+}
 
 // `make migrate-under-load`: the release that adds erp_reference rolls out while
 // workers of the previous release chew through a backlog.
@@ -43,8 +66,7 @@ func TestMigrateUnderLoad(t *testing.T) {
 	var watchers sync.WaitGroup
 	var maxClaim, maxGap time.Duration
 	var claims, lockWaits int
-	watchers.Go(func() { // claim latency, with the very query the workers use
-		queue := postgres.Queue{Pool: s.pool}
+	watchers.Go(func() { // how long does a claim take?
 		for {
 			select {
 			case <-stop:
@@ -52,17 +74,11 @@ func TestMigrateUnderLoad(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 			}
 			start := time.Now()
-			got, err := queue.Claim(ctx, "probe", 1, time.Minute)
+			n, err := probeClaim(ctx, s.pool)
 			maxClaim = max(maxClaim, time.Since(start))
+			claims += n
 			if err != nil {
 				t.Error(err)
-				continue
-			}
-			for _, c := range got {
-				claims++
-				if err := queue.Release(ctx, c); err != nil { // never sent
-					t.Error(err)
-				}
 			}
 		}
 	})

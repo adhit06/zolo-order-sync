@@ -15,7 +15,6 @@ type Worker struct {
 	Dispatcher
 	Owner       string // shows in lease_owner
 	Concurrency int
-	Lease       time.Duration
 	Grace       time.Duration // how long in-flight jobs may finish on shutdown
 	Poll        time.Duration // idle wait
 	ReapEvery   time.Duration
@@ -26,9 +25,48 @@ func (w Worker) Run(ctx context.Context) {
 	// In-flight work must survive the cancellation that stops claiming.
 	dispatchCtx, abort := context.WithCancel(context.WithoutCancel(ctx))
 	defer abort()
+	w.abortAfterGrace(ctx, dispatchCtx, abort)
 
-	// The grace period starts at the shutdown signal, not after the claim loop
-	// has noticed it, so that it stays inside the orchestrator's stop timeout.
+	var wg sync.WaitGroup
+	wg.Go(func() { w.reap(ctx) })
+
+	running := newSlots(w.Concurrency)
+	for ctx.Err() == nil {
+		// Claim only what can start now, so no leased job waits in a buffer.
+		free := running.free()
+		if free == 0 {
+			wait(ctx, running.freed)
+			continue
+		}
+
+		claims := w.claim(ctx, free)
+		for _, c := range claims {
+			if ctx.Err() != nil { // told to stop while claiming
+				wg.Go(func() { w.release(ctx, c) })
+				continue
+			}
+			running.take()
+			wg.Go(func() {
+				defer running.giveBack()
+				w.Dispatch(dispatchCtx, c)
+			})
+		}
+
+		if len(claims) == 0 {
+			// Jitter keeps replicas from polling in step.
+			wait(ctx, time.After(w.Poll+rand.N(w.Poll)))
+		}
+	}
+
+	slog.Info("draining", "in_flight", running.taken())
+	wg.Wait() // once the grace period is over, each job releases itself
+	slog.Info("drained")
+}
+
+// abortAfterGrace cancels in-flight jobs once the grace period is over. It
+// starts at the shutdown signal, not after the claim loop has noticed it, so
+// that it stays inside the orchestrator's stop timeout.
+func (w Worker) abortAfterGrace(ctx, dispatchCtx context.Context, abort context.CancelFunc) {
 	context.AfterFunc(ctx, func() {
 		time.AfterFunc(w.Grace, func() {
 			if dispatchCtx.Err() == nil {
@@ -37,70 +75,55 @@ func (w Worker) Run(ctx context.Context) {
 			}
 		})
 	})
+}
 
-	var wg sync.WaitGroup
-	wg.Go(func() { w.reap(ctx) })
-
-	slots := make(chan struct{}, w.Concurrency) // one token per running job
-	freed := make(chan struct{}, 1)
-
-	for ctx.Err() == nil {
-		// Claim only what can start now, so no leased job waits in a buffer.
-		free := cap(slots) - len(slots)
-		if free == 0 {
-			select {
-			case <-freed:
-			case <-ctx.Done():
-			}
-			continue
-		}
-
-		// Not cancelled by shutdown: a cancelled claim could commit in the
-		// database while we never learn which jobs we got.
-		claimCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
-		claims, err := w.Queue.Claim(claimCtx, w.Owner, free, w.Lease)
-		cancel()
-		if err != nil {
-			slog.Error("claim failed", "error", err)
-		}
-
-		for _, c := range claims {
-			if ctx.Err() != nil { // told to stop while claiming
-				wg.Go(func() { w.release(ctx, c) })
-				continue
-			}
-			slots <- struct{}{}
-			wg.Go(func() {
-				defer func() {
-					<-slots
-					select {
-					case freed <- struct{}{}:
-					default:
-					}
-				}()
-				w.Dispatch(dispatchCtx, c)
-			})
-		}
-
-		if len(claims) == 0 {
-			// Jitter keeps replicas from polling in step.
-			select {
-			case <-time.After(w.Poll + rand.N(w.Poll)):
-			case <-ctx.Done():
-			}
-		}
+// claim is not cancelled by shutdown: a cancelled claim could commit in the
+// database while we never learn which jobs we got.
+func (w Worker) claim(ctx context.Context, n int) []domain.Claim {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
+	defer cancel()
+	claims, err := w.Queue.Claim(ctx, w.Owner, n, w.Lease)
+	if err != nil {
+		slog.Error("claim failed", "error", err)
 	}
+	return claims
+}
 
-	slog.Info("draining", "in_flight", len(slots))
-	wg.Wait() // once the grace period is over, each job releases itself
-	slog.Info("drained")
+// wait returns when ch delivers or ctx is cancelled.
+func wait[T any](ctx context.Context, ch <-chan T) {
+	select {
+	case <-ch:
+	case <-ctx.Done():
+	}
+}
+
+// slots bounds how many jobs run at once. Only the claim loop takes them.
+type slots struct {
+	tokens chan struct{} // one per running job
+	freed  chan struct{} // signals that a job ended
+}
+
+func newSlots(n int) slots {
+	return slots{tokens: make(chan struct{}, n), freed: make(chan struct{}, 1)}
+}
+
+func (s slots) taken() int { return len(s.tokens) }
+func (s slots) free() int  { return cap(s.tokens) - len(s.tokens) }
+func (s slots) take()      { s.tokens <- struct{}{} }
+
+func (s slots) giveBack() {
+	<-s.tokens
+	select {
+	case s.freed <- struct{}{}:
+	default: // a signal is already waiting
+	}
 }
 
 // release gives back a job that was claimed but never started.
 func (w Worker) release(ctx context.Context, c domain.Claim) {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 	defer cancel()
-	if err := w.Queue.Release(ctx, c); err != nil {
+	if err := w.Queue.Release(ctx, c, false); err != nil {
 		slog.Error("release failed", "order_id", c.OrderID, "error", err)
 	}
 }
@@ -115,10 +138,11 @@ func (w Worker) reap(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			reapCtx, cancel := context.WithTimeout(ctx, writeTimeout)
+			// Not cancelled by shutdown: we must learn which jobs were taken back.
+			reapCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), writeTimeout)
 			reaped, err := w.Queue.Reap(reapCtx)
 			cancel()
-			if err != nil && ctx.Err() == nil {
+			if err != nil {
 				slog.Error("reap failed", "error", err)
 			}
 			for _, r := range reaped {

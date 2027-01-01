@@ -24,6 +24,7 @@ import (
 
 	"order-sync/internal/adapter/erp"
 	"order-sync/internal/adapter/httpapi"
+	"order-sync/internal/adapter/metrics"
 	"order-sync/internal/adapter/postgres"
 	"order-sync/internal/platform/telemetry"
 	"order-sync/internal/testsupport"
@@ -81,10 +82,10 @@ func newSystemOn(t *testing.T, database func(*testing.T) (*pgxpool.Pool, string)
 	}
 	erpURL := testsupport.Env(t, "TEST_ERP_URL")
 	pool, dbURL := database(t)
-	metrics := telemetry.NewMetrics(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
+	recorder := metrics.New(postgres.Queue{Pool: pool}.Stats, erp.Tenants())
 	router := httpapi.NewRouter(usecase.Sync{
-		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool}, Metrics: metrics,
-	}, pool, metrics.Handler())
+		Orders: postgres.Orders{Pool: pool}, Jobs: postgres.Jobs{Pool: pool}, Metrics: recorder,
+	}, pool, recorder.Handler())
 	api := httptest.NewServer(router)
 	t.Cleanup(api.Close)
 
@@ -217,7 +218,7 @@ func (s *system) startBinary(binary string, extra ...string) *worker {
 	w := &worker{cmd: exec.Command(binary), logs: &output{}, exited: make(chan error, 1)}
 	w.cmd.Env = append([]string{
 		"DATABASE_URL=" + s.dbURL, "ERP_BASE_URL=" + s.erp,
-		"ERP_TIMEOUT=2s", "DRAIN_GRACE=3s", "LEASE=8s",
+		"ERP_TIMEOUT=2s", "DRAIN_GRACE=3s", "LEASE=13s",
 		"HTTP_ADDR=127.0.0.1:0", // a free port, several workers run at once
 	}, extra...)
 	w.cmd.Stdout, w.cmd.Stderr = w.logs, w.logs

@@ -43,9 +43,9 @@ type Worker struct {
 	StopTimeout time.Duration // how long the orchestrator waits before SIGKILL
 }
 
-// writeMargin is what a drain needs after the grace period to record results.
+// What a drain needs after the grace period.
 const (
-	writeMargin = 5 * time.Second
+	writeMargin = 5 * time.Second // recording the results
 	flushMargin = 3 * time.Second // exporting the last traces
 )
 
@@ -85,9 +85,10 @@ func LoadWorker() (Worker, error) {
 	if !(w.ERPTimeout < w.DrainGrace && w.DrainGrace < w.Lease) {
 		return Worker{}, errors.New("need ERP_TIMEOUT < DRAIN_GRACE < LEASE")
 	}
-	// Or a slow result write could lose the lease after the ERP has the order.
-	if w.ERPTimeout+writeMargin >= w.Lease {
-		return Worker{}, errors.New("need ERP_TIMEOUT + 5s < LEASE")
+	// The lease also covers a slow claim before the call and a slow write after
+	// it. Or a healthy worker could lose a job the ERP already has.
+	if w.ERPTimeout+2*writeMargin >= w.Lease {
+		return Worker{}, errors.New("need ERP_TIMEOUT + 10s < LEASE")
 	}
 	if w.DrainGrace+writeMargin+flushMargin >= w.StopTimeout {
 		return Worker{}, errors.New("need DRAIN_GRACE + 8s < STOP_TIMEOUT")

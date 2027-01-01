@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"order-sync/internal/adapter/postgres"
+	"order-sync/internal/domain"
 	"order-sync/internal/testsupport"
 	"order-sync/internal/usecase"
 )
@@ -53,7 +54,11 @@ func TestConcurrentSubmitCreatesOneJob(t *testing.T) {
 	}
 
 	svc := usecase.Sync{Orders: postgres.Orders{Pool: pool}, Jobs: jobs}
-	if job, err := svc.Enqueue(ctx, id); err != nil || job.Status != "pending" {
+	job, err := svc.Enqueue(ctx, id)
+	if err != nil || job.Status != "pending" {
 		t.Fatalf("resubmit: %+v, %v", job, err)
+	}
+	if job.MaxAttempts != domain.MaxAttempts {
+		t.Errorf("max attempts = %d, want %d", job.MaxAttempts, domain.MaxAttempts)
 	}
 }

@@ -23,9 +23,10 @@ var migrationFiles embed.FS
 // migrationLockKey is an arbitrary number shared by every process of this app.
 const migrationLockKey int64 = 7_411_001
 
-// A statement gives up after lock_timeout (2s) rather than make everyone queue
-// behind it, then tries again.
+// A statement gives up after lockTimeout rather than make everyone queue behind
+// it, then tries again.
 const (
+	lockTimeout  = "2s"
 	lockAttempts = 15
 	lockPause    = time.Second
 )
@@ -38,22 +39,13 @@ const noTxMarker = "-- no-transaction"
 // Migrate applies pending migrations. It is safe to call from several
 // processes at once: one applies, the others wait and then find nothing to do.
 func Migrate(ctx context.Context, databaseURL string, password PasswordFunc) error {
-	// A dedicated connection, because the advisory lock belongs to the session.
-	// Closing it releases the lock, also if this process dies.
 	// Bounds connecting and waiting for the lock, not the migrations themselves:
 	// a process that cannot start must fail loudly.
 	startCtx, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	cfg, err := pgx.ParseConfig(databaseURL)
+	conn, err := connect(startCtx, databaseURL, password)
 	if err != nil {
-		return fmt.Errorf("database url: %w", err)
-	}
-	if err := password.apply(startCtx, cfg); err != nil {
-		return fmt.Errorf("database password: %w", err)
-	}
-	conn, err := pgx.ConnectConfig(startCtx, cfg)
-	if err != nil {
-		return fmt.Errorf("connect: %w", err)
+		return err
 	}
 	defer conn.Close(context.Background())
 
@@ -63,8 +55,8 @@ func Migrate(ctx context.Context, databaseURL string, password PasswordFunc) err
 
 	// Give up rather than queue behind a long transaction and block everyone
 	// queued behind us.
-	if _, err := conn.Exec(ctx, `SET lock_timeout = '2s'`); err != nil {
-		return fmt.Errorf("set lock_timeout: %w", err)
+	if err := setLockTimeout(ctx, conn, lockTimeout); err != nil {
+		return err
 	}
 	if _, err := conn.Exec(ctx, `CREATE TABLE IF NOT EXISTS schema_migrations (
 		version    TEXT PRIMARY KEY,
@@ -83,6 +75,30 @@ func Migrate(ctx context.Context, databaseURL string, password PasswordFunc) err
 		if err := applyPatiently(ctx, conn, name); err != nil {
 			return fmt.Errorf("migration %s: %w", name, err)
 		}
+	}
+	return nil
+}
+
+// connect opens a dedicated connection, because the advisory lock belongs to
+// the session. Closing it releases the lock, also if this process dies.
+func connect(ctx context.Context, databaseURL string, password PasswordFunc) (*pgx.Conn, error) {
+	cfg, err := pgx.ParseConfig(databaseURL)
+	if err != nil {
+		return nil, fmt.Errorf("database url: %w", err)
+	}
+	if err := password.apply(ctx, cfg); err != nil {
+		return nil, fmt.Errorf("database password: %w", err)
+	}
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("connect: %w", err)
+	}
+	return conn, nil
+}
+
+func setLockTimeout(ctx context.Context, conn *pgx.Conn, value string) error {
+	if _, err := conn.Exec(ctx, `SELECT set_config('lock_timeout', $1, false)`, value); err != nil {
+		return fmt.Errorf("set lock_timeout: %w", err)
 	}
 	return nil
 }
@@ -145,6 +161,22 @@ func dropInvalidIndex(ctx context.Context, conn *pgx.Conn, statement string) err
 	return err
 }
 
+// applyConcurrently waits for as long as it takes. A concurrent build waits for
+// every older transaction, a long backup included, but blocks no reads or writes
+// meanwhile. Giving up would throw the finished build away and start over.
+func applyConcurrently(ctx context.Context, conn *pgx.Conn, statement string) error {
+	if err := setLockTimeout(ctx, conn, "0"); err != nil {
+		return err
+	}
+	if err := dropInvalidIndex(ctx, conn, statement); err != nil {
+		return err
+	}
+	if _, err := conn.Exec(ctx, statement); err != nil {
+		return err
+	}
+	return setLockTimeout(ctx, conn, lockTimeout)
+}
+
 func apply(ctx context.Context, conn *pgx.Conn, name string) error {
 	var done bool
 	err := conn.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM schema_migrations WHERE version = $1)`, name).Scan(&done)
@@ -159,10 +191,7 @@ func apply(ctx context.Context, conn *pgx.Conn, name string) error {
 	const record = `INSERT INTO schema_migrations (version) VALUES ($1)`
 
 	if strings.HasPrefix(string(body), noTxMarker) {
-		if err := dropInvalidIndex(ctx, conn, string(body)); err != nil {
-			return err
-		}
-		if _, err := conn.Exec(ctx, string(body)); err != nil {
+		if err := applyConcurrently(ctx, conn, string(body)); err != nil {
 			return err
 		}
 		_, err = conn.Exec(ctx, record, name)
