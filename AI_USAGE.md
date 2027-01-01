@@ -178,3 +178,13 @@ late and no alert fires. Its runbook sent people to a log line that did not exis
 Nothing severe. The chaos check would have passed with orders that we gave up on, so a broken retry
 rule would have gone unnoticed in CI. `GAMEDAY.md` claimed that "the other worker" took over, which
 nobody had checked. Both are corrected.
+
+## Slice 12: DECISIONS.md
+- Claude Code wrote the document from the code, the earlier measurements and the official AWS prices.
+  Dead rows and index updates were measured for it with 5,000 jobs.
+- A separate agent then compared every sentence with the code and the exercise, and found 20 places
+  that were wrong or claimed too much. The worst: only two cases were listed in which an order can be
+  sent twice, and there are more. The model had also written that migrations "never block claiming",
+  while its own table showed two that can for a moment.
+- Checked again in the code: the findings that changed a statement about lost or repeated orders,
+  the locks, the indexes and the production step.

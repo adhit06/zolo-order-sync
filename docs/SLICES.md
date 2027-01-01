@@ -13,16 +13,16 @@ breakdown** of what the exercise still asks for, and may differ from the origina
 | 5 | Observability: one trace per order, JSON logs with `trace_id`, Prometheus metrics | Part 2 | `d9ad389` | Done |
 | 6 | OpenTofu for ECS, RDS, ALB, IAM and secrets, with tests; password rotation without a redeploy | 3a | `6eac19b`, `5f4ed90` | Done |
 | 7 | CI/CD: checks, one image build, scan, promotion by digest | 3d | `f5c5110` | Done, production approval not switched on |
-| 8 | Online migration under load, backfill, claim query plan | 3b, 3c | `27a57f7` | Done, explanation in DECISIONS.md open |
+| 8 | Online migration under load, backfill, claim query plan | 3b, 3c | `27a57f7` | Done |
 | - | Clean-up, audit and independent review of slices 1-8 | | `0a6f4ad` onwards | Done |
 | 9 | Ops CLI: `queue-stats`, `inspect`, guarded `replay` and `mark-synced`, and a task definition to run it on AWS | 3g | `0004_replay.sql`, `cmd/opsctl/` | Done |
 | 10 | SLO, burn-rate alert as code, Prometheus in compose, `RUNBOOK.md` | 3e | `ops/prometheus/`, `0005_created_index.sql` | Done, proven locally only |
 | 11 | `make chaos` and `GAMEDAY.md` | 3f | `ops/chaos/` | Done |
-| 12 | `DECISIONS.md` | Deliverables | | Next, headings only |
-| 13 | `README.md` with screenshots, `ROADMAP.md`, production approval, final check | General instructions, 3d | | Open |
+| 12 | `DECISIONS.md` | Deliverables | `DECISIONS.md` | Done |
+| 13 | `README.md` with screenshots, `ROADMAP.md`, production approval, final check | General instructions, 3d | | Next |
 
 The order matters: the game day (11) uses the ops CLI (9), the alert and the runbook (10), and
-`DECISIONS.md` (12) reports what it found. The MCP server, a stretch goal, is proposed as a cut.
+`DECISIONS.md` (12) reports what it found. The MCP server, a stretch goal, was cut.
 
 ## Where to find slices 1-11
 
@@ -40,18 +40,4 @@ The order matters: the game day (11) uses the ops CLI (9), the alert and the run
 
 ## Found on the way, to handle later
 
-- **12:** to explain, from the game day: no circuit breaker, so an ERP that is down gets ever more
-  calls; a total outage pages after about 16 minutes, and one of 10 minutes does not page at all.
-- **12:** to explain: nothing scrapes `/metrics` or receives traces on AWS, so the alert is proven
-  locally only; no Alertmanager delivers the page; no ticket for a slow burn over days.
-- **12:** to explain: rejected orders count as late, so bad order data from a customer can page.
-- **12:** to explain: an automatic retry relies on the ERP recognising the order id, a replay does
-  not. It asks the operator to look in the ERP when an attempt ended without an answer. A `500` or
-  `503` counts as "not booked", which is an assumption about the ERP.
-- **12:** to explain: tenants share one queue, so a hanging ERP of one delays the others.
-- **12:** to explain: do not replay while a release is rolling out. Workers from before migration
-  0004 do not record an unknown outcome.
-- **12:** to explain: after `kill -9` or a timeout the order is sent again, and only the ERP's
-  deduplication prevents a second booking; a `409` is treated as a permanent failure; the API has no
-  authentication of its own; the application logs in as the RDS master user; `sslmode=require` does
-  not verify the server certificate.
+- **13:** `ROADMAP.md` starts from "What I cut" and "Known limits" in `DECISIONS.md`.
